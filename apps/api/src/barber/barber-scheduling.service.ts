@@ -1,3 +1,4 @@
+import { BarberNotificationEventsService } from './barber-notification-events.service.js';
 import {
   BadRequestException,
   ConflictException,
@@ -32,6 +33,7 @@ const ACTIVE_STATUSES = ['PENDING', 'CONFIRMED'];
 @Injectable()
 export class BarberSchedulingService {
   constructor(
+    private readonly notificationEvents: BarberNotificationEventsService,
     private readonly dataSource: DataSource,
     @InjectRepository(BarberBusinessProfile)
     private readonly profiles: Repository<BarberBusinessProfile>,
@@ -1059,7 +1061,9 @@ export class BarberSchedulingService {
         userId,
         input,
       );
-      return manager.getRepository(BarberAppointment).save(item);
+      const saved = await manager.getRepository(BarberAppointment).save(item);
+      await this.notificationEvents.record(manager, saved, 'CREATED');
+      return saved;
     });
   }
 
@@ -1251,7 +1255,25 @@ export class BarberSchedulingService {
         id,
       );
       item.status = latest.status;
-      return manager.getRepository(BarberAppointment).save(item);
+      const rescheduled =
+        item.startsAt.getTime() !== latest.startsAt.getTime() ||
+        item.professionalId !== latest.professionalId;
+      const changed =
+        rescheduled ||
+        item.clientId !== latest.clientId ||
+        item.serviceId !== latest.serviceId ||
+        item.notes !== latest.notes ||
+        item.endsAt.getTime() !== latest.endsAt.getTime() ||
+        item.priceCentsSnapshot !== latest.priceCentsSnapshot;
+      if (!changed) return latest;
+      const saved = await manager.getRepository(BarberAppointment).save(item);
+      await this.notificationEvents.record(
+        manager,
+        saved,
+        rescheduled ? 'RESCHEDULED' : 'UPDATED',
+        rescheduled ? latest.startsAt : undefined,
+      );
+      return saved;
     });
   }
 
@@ -1284,7 +1306,9 @@ export class BarberSchedulingService {
           `Appointment cannot transition from ${latest.status} to ${status}.`,
         );
       latest.status = status;
-      return manager.getRepository(BarberAppointment).save(latest);
+      const saved = await manager.getRepository(BarberAppointment).save(latest);
+      await this.notificationEvents.record(manager, saved, status);
+      return saved;
     });
   }
 

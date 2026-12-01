@@ -1,9 +1,13 @@
 "use client";
+import { BarberNotifications } from "@/components/barber/barber-notifications";
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useWorkspace } from "@/components/workspace/workspace-shell";
+import {
+  useAuthProfile,
+  useWorkspace,
+} from "@/components/workspace/workspace-shell";
 import { DurationField, MoneyField } from "@/components/shared/value-fields";
 import { formatDuration, formatMoney, parseDuration } from "@/lib/value-format";
 import { BarberOperations } from "@/components/barber/barber-operations";
@@ -19,12 +23,14 @@ type MemberItem = {
 export default function BarberWorkspacePage() {
   const { slug } = useParams<{ slug: string }>();
   const workspace = useWorkspace();
+  const profileUser = useAuthProfile();
   const [profile, setProfile] = useState<Item | null>(null);
   const [professionals, setProfessionals] = useState<Item[]>([]);
   const [editableProfessionalIds, setEditableProfessionalIds] = useState<
     string[]
   >([]);
   const [services, setServices] = useState<Item[]>([]);
+  const [requireClientEmail, setRequireClientEmail] = useState(false);
   const [clients, setClients] = useState<Item[]>([]);
   const [associations, setAssociations] = useState<Item[]>([]);
   const [managers, setManagers] = useState<Item[]>([]);
@@ -72,6 +78,7 @@ export default function BarberWorkspacePage() {
         links,
         assignments,
         membersResponse,
+        clientEmailPolicy,
       ] = await Promise.all([
         request("profile"),
         request("professionals"),
@@ -89,12 +96,17 @@ export default function BarberWorkspacePage() {
               return response.json();
             })
           : Promise.resolve([]),
+        request("notifications/client-email-policy"),
       ]);
       setProfile(p as Item | null);
       setProfessionals(pros as Item[]);
       setEditableProfessionalIds(editablePros as string[]);
       setServices(svcs as Item[]);
       setClients(cls as Item[]);
+      setRequireClientEmail(
+        (clientEmailPolicy as { requireClientEmail: boolean })
+          .requireClientEmail,
+      );
       setAssociations(links as Item[]);
       setManagers(assignments as Item[]);
       setMembers(membersResponse as MemberItem[]);
@@ -273,6 +285,22 @@ export default function BarberWorkspacePage() {
             canWrite={canWrite}
             canAdmin={canAdmin}
             editableProfessionalIds={editableProfessionalIds}
+          />
+          <BarberNotifications
+            slug={slug}
+            administrator={canAdmin}
+            onEmailPolicyChange={setRequireClientEmail}
+            professionals={professionals
+              .filter(
+                (person) =>
+                  canAdmin || editableProfessionalIds.includes(person.id),
+              )
+              .map((person) => ({
+                id: person.id,
+                displayName: String(person.displayName),
+                canManagePreferences:
+                  canAdmin || person.userId === profileUser.id,
+              }))}
           />
           <section className="rounded-xl border bg-card p-5">
             <h2 className="text-xl font-semibold">Perfil da barbearia</h2>
@@ -678,7 +706,13 @@ export default function BarberWorkspacePage() {
                   <input
                     name="email"
                     type="email"
-                    placeholder="Email opcional"
+                    required={requireClientEmail}
+                    aria-label="Email do novo cliente"
+                    placeholder={
+                      requireClientEmail
+                        ? "Email obrigatório"
+                        : "Email opcional"
+                    }
                     className="rounded-md border bg-background px-3 py-2"
                   />
                   <button

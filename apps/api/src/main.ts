@@ -13,13 +13,14 @@ import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module.js';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
   const config = app.get(ConfigService);
   const origins = config
     .getOrThrow<string>('CORS_ORIGINS')
     .split(',')
     .map((origin) => origin.trim());
 
+  app.enableShutdownHooks();
   app.use(cookieParser());
   app.enableCors({
     origin: origins,

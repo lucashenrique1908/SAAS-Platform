@@ -1,4 +1,6 @@
+import { BarberNotificationSettingsService } from './barber-notification-settings.service.js';
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -19,6 +21,7 @@ import {
 @Injectable()
 export class BarberServiceLayer {
   constructor(
+    private readonly notificationSettings: BarberNotificationSettingsService,
     private readonly dataSource: DataSource,
     @InjectRepository(BarberBusinessProfile)
     private readonly profiles: Repository<BarberBusinessProfile>,
@@ -326,6 +329,15 @@ export class BarberServiceLayer {
     Object.assign(item, fields);
     if (this.admin(membership) && responsibleProfessionalId !== undefined)
       item.responsibleProfessionalId = responsibleProfessionalId;
+    if (
+      (!id || data.email !== undefined) &&
+      !item.email &&
+      (await this.notificationSettings.get(orgId)).requireClientEmail
+    ) {
+      throw new BadRequestException(
+        'Client email is required for this organization.',
+      );
+    }
     return this.clients.save(item);
   }
   async assignManager(
