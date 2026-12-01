@@ -188,9 +188,12 @@ export class BarberAppointment {
   @Column({ name: 'organization_id', type: 'uuid' }) organizationId!: string;
   @Column({ name: 'created_by_user_id', type: 'uuid' })
   createdByUserId!: string;
-  @Column({ name: 'professional_id', type: 'uuid' }) professionalId!: string;
-  @Column({ name: 'client_id', type: 'uuid' }) clientId!: string;
-  @Column({ name: 'service_id', type: 'uuid' }) serviceId!: string;
+  @Column({ name: 'professional_id', type: 'uuid', nullable: true })
+  professionalId!: string | null;
+  @Column({ name: 'client_id', type: 'uuid', nullable: true })
+  clientId!: string | null;
+  @Column({ name: 'service_id', type: 'uuid', nullable: true })
+  serviceId!: string | null;
   @Column({ name: 'starts_at', type: 'timestamptz' }) startsAt!: Date;
   @Column({ name: 'ends_at', type: 'timestamptz' }) endsAt!: Date;
   @Column({ type: 'varchar', length: 16, default: 'PENDING' }) status!: string;

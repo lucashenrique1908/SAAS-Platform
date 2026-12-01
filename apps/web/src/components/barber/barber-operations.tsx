@@ -1,7 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatMoney, formatDuration } from "@/lib/value-format";
+import {
+  appointmentStatusPresentation,
+  shiftCalendarDate,
+} from "./barber-calendar.utils";
 
 type Row = { id: string; [key: string]: string | number | boolean | null };
 type Slot = {
@@ -96,12 +100,20 @@ export function BarberOperations({
   const [selectedClient, setSelectedClient] = useState("");
   const [selectedStatus, setSelectedStatus] = useState("");
   const [serviceId, setServiceId] = useState("");
+  const [appointmentClientId, setAppointmentClientId] = useState("");
   const [appointmentProfessionalId, setAppointmentProfessionalId] =
     useState("");
-  const [slots, setSlots] = useState<Slot[]>([]);
+  const [availability, setAvailability] = useState<{
+    key: string;
+    slots: Slot[];
+  } | null>(null);
+  const [availabilityVersion, setAvailabilityVersion] = useState(0);
   const [workingHours, setWorkingHours] = useState<Row[]>([]);
   const [hoursScope, setHoursScope] = useState("");
   const [scheduleText, setScheduleText] = useState<Record<number, string>>({});
+  const [invalidScheduleDay, setInvalidScheduleDay] = useState<number | null>(
+    null,
+  );
   const [editingAppointment, setEditingAppointment] = useState<Row | null>(
     null,
   );
@@ -110,6 +122,11 @@ export function BarberOperations({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const refreshSequence = useRef(0);
+  const savingAppointment = useRef(false);
+  const invalidateRefresh = useCallback(() => {
+    refreshSequence.current++;
+  }, []);
   const timeZone = dashboard?.timeZone ?? "Europe/Lisbon";
   const apiBase = `/api/organizations/${encodeURIComponent(slug)}/barber`;
 
@@ -144,65 +161,74 @@ export function BarberOperations({
     [apiBase, timeZone],
   );
 
-  const refresh = useCallback(
-    async (targetDate?: string) => {
-      setLoading(true);
-      setError("");
-      try {
-        const profile = (await request("profile")) as {
-          timezone?: string;
-        } | null;
-        const zone = profile?.timezone ?? "Europe/Lisbon";
-        const selectedDate = targetDate ?? date ?? dayInZone(zone);
-        if (!date) setDate(selectedDate);
-        const [summary, people, catalog, customerList, agenda, absent] =
-          await Promise.all([
-            request("dashboard"),
-            request("professionals"),
-            request("services"),
-            request("clients"),
-            request(
-              `appointments?date=${encodeURIComponent(selectedDate)}${selectedProfessional ? `&professionalId=${encodeURIComponent(selectedProfessional)}` : ""}${selectedClient ? `&clientId=${encodeURIComponent(selectedClient)}` : ""}${selectedStatus ? `&status=${encodeURIComponent(selectedStatus)}` : ""}`,
-            ),
-            request("availability-exceptions"),
-          ]);
-        setDashboard(summary as typeof dashboard);
-        setProfessionals(people as Row[]);
-        setServices(catalog as Row[]);
-        setClients(customerList as Row[]);
-        setAppointments(agenda as Row[]);
-        setExceptions(absent as Row[]);
-      } catch (cause) {
-        setError(
-          cause instanceof Error ? cause.message : "Erro ao carregar a agenda.",
-        );
-      } finally {
-        setLoading(false);
-      }
-    },
-    [date, request, selectedClient, selectedProfessional, selectedStatus],
-  );
+  const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
+    setLoading(true);
+    setError("");
+    try {
+      const profile = (await request("profile")) as {
+        timezone?: string;
+      } | null;
+      const zone = profile?.timezone ?? "Europe/Lisbon";
+      if (sequence !== refreshSequence.current) return;
+      const selectedDate = date || dayInZone(zone);
+      if (!date) setDate(selectedDate);
+      const [summary, people, catalog, customerList, agenda, absent] =
+        await Promise.all([
+          request("dashboard"),
+          request("professionals"),
+          request("services"),
+          request("clients"),
+          request(
+            `appointments?date=${encodeURIComponent(selectedDate)}${selectedProfessional ? `&professionalId=${encodeURIComponent(selectedProfessional)}` : ""}${selectedClient ? `&clientId=${encodeURIComponent(selectedClient)}` : ""}${selectedStatus ? `&status=${encodeURIComponent(selectedStatus)}` : ""}`,
+          ),
+          request("availability-exceptions"),
+        ]);
+      if (sequence !== refreshSequence.current) return;
+      setDashboard(summary as typeof dashboard);
+      setProfessionals(people as Row[]);
+      setServices(catalog as Row[]);
+      setClients(customerList as Row[]);
+      setAppointments(agenda as Row[]);
+      setExceptions(absent as Row[]);
+    } catch (cause) {
+      if (sequence !== refreshSequence.current) return;
+      setError(
+        cause instanceof Error ? cause.message : "Erro ao carregar a agenda.",
+      );
+    } finally {
+      if (sequence === refreshSequence.current) setLoading(false);
+    }
+  }, [date, request, selectedClient, selectedProfessional, selectedStatus]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void refresh(), 0);
-    return () => window.clearTimeout(timer);
-  }, [refresh]);
+    return () => {
+      window.clearTimeout(timer);
+      invalidateRefresh();
+    };
+  }, [availabilityVersion, invalidateRefresh, refresh]);
+
+  const query = new URLSearchParams({ serviceId, date });
+  if (appointmentClientId) query.set("clientId", appointmentClientId);
+  if (appointmentProfessionalId)
+    query.set("professionalId", appointmentProfessionalId);
+  if (editingAppointment)
+    query.set("excludingAppointmentId", String(editingAppointment.id));
+  const availabilityQuery = serviceId && date ? query.toString() : "";
+  const availabilityKey = `${availabilityVersion}:${availabilityQuery}`;
 
   useEffect(() => {
-    const query = new URLSearchParams({ serviceId, date });
-    if (appointmentProfessionalId)
-      query.set("professionalId", appointmentProfessionalId);
-    if (editingAppointment)
-      query.set("excludingAppointmentId", String(editingAppointment.id));
-    if (!serviceId || !date) return;
+    if (!availabilityQuery) return;
     let active = true;
-    void request(`availability?${query}`)
+    void request(`availability?${availabilityQuery}`)
       .then((result) => {
-        if (active) setSlots(result as Slot[]);
+        if (active)
+          setAvailability({ key: availabilityKey, slots: result as Slot[] });
       })
       .catch((cause) => {
         if (active) {
-          setSlots([]);
+          setAvailability({ key: availabilityKey, slots: [] });
           setError(
             cause instanceof Error
               ? cause.message
@@ -213,7 +239,7 @@ export function BarberOperations({
     return () => {
       active = false;
     };
-  }, [appointmentProfessionalId, date, editingAppointment, request, serviceId]);
+  }, [availabilityKey, availabilityQuery, request]);
 
   useEffect(() => {
     let active = true;
@@ -252,13 +278,21 @@ export function BarberOperations({
     () => new Map(professionals.map((item) => [item.id, item])),
     [professionals],
   );
-  const displaySlots = serviceId && date ? slots : [];
+  const displaySlots =
+    availability?.key === availabilityKey ? availability.slots : [];
+  const loadingAvailability =
+    !!availabilityQuery && availability?.key !== availabilityKey;
+
+  function refreshAvailability() {
+    setAvailabilityVersion((version) => version + 1);
+  }
 
   async function saveSchedule(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
     setError("");
     setMessage("");
+    setInvalidScheduleDay(null);
     try {
       const periods: Array<{
         weekday: number;
@@ -271,10 +305,10 @@ export function BarberOperations({
           const match = pair
             .trim()
             .match(/^([01]\d|2[0-3]):[0-5]\d\s*-\s*([01]\d|2[0-3]):[0-5]\d$/);
-          if (!match)
-            throw new Error(
-              `Horário inválido em ${WEEKDAYS[Number(day)]}. Use HH:mm-HH:mm e separe períodos com vírgulas.`,
-            );
+          if (!match) {
+            setInvalidScheduleDay(Number(day));
+            return;
+          }
           periods.push({
             weekday: Number(day),
             startTime: match[0].slice(0, 5),
@@ -287,7 +321,7 @@ export function BarberOperations({
         periods,
       });
       setMessage("Horários guardados.");
-      await refresh();
+      refreshAvailability();
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Erro ao guardar horários.",
@@ -299,10 +333,11 @@ export function BarberOperations({
 
   async function saveException(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const form = event.currentTarget;
     setBusy(true);
     setError("");
     setMessage("");
-    const data = new FormData(event.currentTarget);
+    const data = new FormData(form);
     const body: Record<string, string | null> = Object.fromEntries(
       [...data.entries()].map(([key, value]) => [
         key,
@@ -318,10 +353,10 @@ export function BarberOperations({
         editingException ? "PUT" : "POST",
         body,
       );
-      event.currentTarget.reset();
+      form.reset();
       setEditingException(null);
       setMessage("Indisponibilidade guardada.");
-      await refresh();
+      refreshAvailability();
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -339,7 +374,7 @@ export function BarberOperations({
     try {
       await request(`availability-exceptions/${id}`, "DELETE");
       setMessage("Indisponibilidade removida.");
-      await refresh();
+      refreshAvailability();
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -353,6 +388,8 @@ export function BarberOperations({
 
   async function saveAppointment(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || savingAppointment.current || !displaySlots.length) return;
+    savingAppointment.current = true;
     setBusy(true);
     setError("");
     setMessage("");
@@ -373,12 +410,13 @@ export function BarberOperations({
       else await request("appointments", "POST", body);
       setEditingAppointment(null);
       setMessage("Marcação guardada.");
-      await refresh();
+      refreshAvailability();
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Erro ao guardar marcação.",
       );
     } finally {
+      savingAppointment.current = false;
       setBusy(false);
     }
   }
@@ -389,8 +427,8 @@ export function BarberOperations({
     setMessage("");
     try {
       await request(`appointments/${id}/status`, "PATCH", { status: next });
-      setMessage(`Marcação ${next.toLowerCase()}.`);
-      await refresh();
+      setMessage(`Marcação ${statusLabel[next].toLowerCase()}.`);
+      refreshAvailability();
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Erro ao atualizar marcação.",
@@ -403,6 +441,7 @@ export function BarberOperations({
   function editAppointment(item: Row) {
     const local = localDateTime(String(item.startsAt), timeZone);
     setEditingAppointment(item);
+    setAppointmentClientId(String(item.clientId ?? ""));
     setServiceId(String(item.serviceId));
     setAppointmentProfessionalId(String(item.professionalId));
     setDate(local.date);
@@ -414,7 +453,8 @@ export function BarberOperations({
     COMPLETED: "Concluída",
     CANCELLED: "Cancelada",
   };
-  const inputClass = "rounded-md border bg-background px-3 py-2 text-sm";
+  const inputClass =
+    "rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
   return (
     <div className="space-y-6">
@@ -450,14 +490,13 @@ export function BarberOperations({
           <button
             type="button"
             className={inputClass}
-            onClick={() => void refresh()}
+            onClick={refreshAvailability}
           >
             Atualizar
           </button>
         </div>
-        {loading ? (
-          <p role="status">A carregar a agenda…</p>
-        ) : dashboard ? (
+        {loading && <p role="status">A carregar a agenda…</p>}
+        {dashboard ? (
           <>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <Metric label="Marcações hoje" value={dashboard.today} />
@@ -480,6 +519,16 @@ export function BarberOperations({
                 <div className="flex flex-wrap items-end justify-between gap-3">
                   <h3 className="font-semibold">Calendário diário</h3>
                   <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      aria-label="Dia anterior"
+                      className={inputClass}
+                      onClick={() =>
+                        setDate((current) => shiftCalendarDate(current, -1))
+                      }
+                    >
+                      ‹
+                    </button>
                     <input
                       aria-label="Data da agenda"
                       type="date"
@@ -487,9 +536,18 @@ export function BarberOperations({
                       className={inputClass}
                       onChange={(event) => {
                         setDate(event.target.value);
-                        void refresh(event.target.value);
                       }}
                     />
+                    <button
+                      type="button"
+                      aria-label="Dia seguinte"
+                      className={inputClass}
+                      onClick={() =>
+                        setDate((current) => shiftCalendarDate(current, 1))
+                      }
+                    >
+                      ›
+                    </button>
                     <select
                       aria-label="Filtrar por profissional"
                       value={selectedProfessional}
@@ -567,8 +625,10 @@ export function BarberOperations({
                                 Number(item.durationMinutesSnapshot),
                               )}{" "}
                               · {formatMoney(Number(item.priceCentsSnapshot))} ·{" "}
-                              {statusLabel[String(item.status)] ??
-                                String(item.status)}
+                              <AppointmentStatusBadge
+                                status={String(item.status)}
+                                fallbackLabel={statusLabel[String(item.status)]}
+                              />
                             </p>
                             {item.notes && (
                               <p className="mt-1 text-sm">
@@ -624,7 +684,7 @@ export function BarberOperations({
                                   <button
                                     type="button"
                                     disabled={busy}
-                                    className={`${inputClass} text-destructive`}
+                                    className={`${inputClass} text-red-700 dark:text-red-300`}
                                     onClick={() =>
                                       void status(String(item.id), "CANCELLED")
                                     }
@@ -657,7 +717,10 @@ export function BarberOperations({
                         <p className="text-sm text-muted-foreground">
                           {displayDateTime(String(item.startsAt), timeZone)} ·{" "}
                           {String(item.professionalNameSnapshot)} ·{" "}
-                          {statusLabel[String(item.status)]}
+                          <AppointmentStatusBadge
+                            status={String(item.status)}
+                            fallbackLabel={statusLabel[String(item.status)]}
+                          />
                         </p>
                       </li>
                     ))}
@@ -693,7 +756,10 @@ export function BarberOperations({
             <span>Agenda</span>
             <select
               value={hoursScope}
-              onChange={(event) => setHoursScope(event.target.value)}
+              onChange={(event) => {
+                setInvalidScheduleDay(null);
+                setHoursScope(event.target.value);
+              }}
               className={inputClass}
             >
               <option value="">
@@ -717,24 +783,42 @@ export function BarberOperations({
                 <span>{label}</span>
                 <input
                   aria-label={`Horário ${label}`}
+                  aria-invalid={invalidScheduleDay === weekday || undefined}
+                  aria-describedby={
+                    invalidScheduleDay === weekday
+                      ? `barber-hours-error-${weekday}`
+                      : undefined
+                  }
                   disabled={!canWrite || (hoursScope === "" && !canAdmin)}
                   value={scheduleText[weekday] ?? ""}
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    if (invalidScheduleDay === weekday)
+                      setInvalidScheduleDay(null);
                     setScheduleText((current) => ({
                       ...current,
                       [weekday]: event.target.value,
-                    }))
-                  }
+                    }));
+                  }}
                   placeholder="Fechado"
                   className={inputClass}
                 />
+                {invalidScheduleDay === weekday && (
+                  <span
+                    id={`barber-hours-error-${weekday}`}
+                    role="alert"
+                    className="text-sm text-red-700 dark:text-red-300"
+                  >
+                    Horário inválido em {label}. Use HH:mm-HH:mm e separe
+                    períodos com vírgulas.
+                  </span>
+                )}
               </label>
             ))}
           </div>
           {canWrite && (
             <button
               disabled={busy || (!canAdmin && !hoursScope)}
-              className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground"
+              className="rounded-md bg-blue-700 px-4 py-2 text-sm text-white"
             >
               Guardar horários
             </button>
@@ -861,17 +945,19 @@ export function BarberOperations({
                   className={inputClass}
                 />
               </label>
-              <input
-                name="reason"
-                key={`exception-reason-${editingException?.id ?? "new"}`}
-                defaultValue={String(editingException?.reason ?? "")}
-                placeholder="Motivo ou observação"
-                className={`${inputClass} sm:col-span-2`}
-              />
+              <label className="grid gap-1 text-sm sm:col-span-2">
+                Motivo ou observação
+                <input
+                  name="reason"
+                  key={`exception-reason-${editingException?.id ?? "new"}`}
+                  defaultValue={String(editingException?.reason ?? "")}
+                  className={inputClass}
+                />
+              </label>
               <div className="flex gap-2 sm:col-span-2">
                 <button
                   disabled={busy}
-                  className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground"
+                  className="rounded-md bg-blue-700 px-4 py-2 text-sm text-white"
                 >
                   {editingException
                     ? "Guardar alterações"
@@ -922,7 +1008,7 @@ export function BarberOperations({
                         disabled={busy}
                         type="button"
                         onClick={() => void removeException(String(item.id))}
-                        className="text-destructive underline"
+                        className="text-red-700 underline dark:text-red-300"
                       >
                         Remover
                       </button>
@@ -946,31 +1032,36 @@ export function BarberOperations({
         {canWrite ? (
           <form
             onSubmit={(event) => void saveAppointment(event)}
-            className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3"
+            className="mt-3 grid items-end gap-2 sm:grid-cols-2 xl:grid-cols-3"
           >
-            <select
-              required
-              name="clientId"
-              key={`client-${editingAppointment?.id ?? "new"}`}
-              defaultValue={String(editingAppointment?.clientId ?? "")}
-              className={inputClass}
-            >
-              <option value="">Selecionar cliente</option>
-              {editingAppointment &&
-                !clients.some(
-                  (client) => client.id === editingAppointment.clientId,
-                ) && (
-                  <option value={String(editingAppointment.clientId)}>
-                    {String(editingAppointment.clientNameSnapshot)} · marcação
-                    atual
+            <label className="grid min-w-0 gap-1 text-sm">
+              <span>Cliente</span>
+              <select
+                required
+                name="clientId"
+                key={`client-${editingAppointment?.id ?? "new"}`}
+                value={appointmentClientId}
+                onChange={(event) => setAppointmentClientId(event.target.value)}
+                aria-label="Cliente da marcação"
+                className={`${inputClass} min-w-0 w-full`}
+              >
+                <option value="">Selecionar cliente</option>
+                {editingAppointment &&
+                  !clients.some(
+                    (client) => client.id === editingAppointment.clientId,
+                  ) && (
+                    <option value={String(editingAppointment.clientId)}>
+                      {String(editingAppointment.clientNameSnapshot)} · marcação
+                      atual
+                    </option>
+                  )}
+                {clients.map((client) => (
+                  <option key={client.id} value={client.id}>
+                    {String(client.fullName)} · {String(client.phone)}
                   </option>
-                )}
-              {clients.map((client) => (
-                <option key={client.id} value={client.id}>
-                  {String(client.fullName)} · {String(client.phone)}
-                </option>
-              ))}
-            </select>
+                ))}
+              </select>
+            </label>
             <select
               required
               aria-label="Profissional da marcação"
@@ -978,7 +1069,7 @@ export function BarberOperations({
               onChange={(event) =>
                 setAppointmentProfessionalId(event.target.value)
               }
-              className={inputClass}
+              className={`${inputClass} min-w-0 w-full`}
             >
               <option value="">Todos os profissionais</option>
               {professionals
@@ -995,7 +1086,7 @@ export function BarberOperations({
               name="serviceId"
               value={serviceId}
               onChange={(event) => setServiceId(event.target.value)}
-              className={inputClass}
+              className={`${inputClass} min-w-0 w-full`}
             >
               <option value="">Selecionar serviço</option>
               {services
@@ -1013,19 +1104,23 @@ export function BarberOperations({
               name="date"
               type="date"
               value={date}
+              aria-label="Data da marcação"
               onChange={(event) => setDate(event.target.value)}
-              className={inputClass}
+              className={`${inputClass} min-w-0 w-full`}
             />
             <select
               required
               name="slot"
-              key={`${serviceId}-${date}-${appointmentProfessionalId}-${editingAppointment?.id ?? "new"}`}
+              key={`${availabilityKey}:${availability?.key ?? ""}`}
               defaultValue={
                 editingAppointment
                   ? `${editingAppointment.professionalId}|${localDateTime(String(editingAppointment.startsAt), timeZone).time}`
                   : ""
               }
-              className={inputClass}
+              className={`${inputClass} min-w-0 w-full`}
+              aria-label="Horário disponível"
+              aria-describedby="barber-availability-status"
+              disabled={loadingAvailability}
             >
               <option value="">Selecionar horário disponível</option>
               {displaySlots.map((slot) => (
@@ -1039,14 +1134,16 @@ export function BarberOperations({
             </select>
             <input
               name="notes"
+              key={editingAppointment?.id ?? "new"}
               defaultValue={String(editingAppointment?.notes ?? "")}
               placeholder="Observações"
+              aria-label="Observações da marcação"
               className={inputClass}
             />
             <div className="flex gap-2">
               <button
                 disabled={busy || !displaySlots.length}
-                className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground"
+                className="rounded-md bg-blue-700 px-4 py-2 text-sm text-white disabled:opacity-50"
               >
                 {editingAppointment ? "Guardar novo horário" : "Criar marcação"}
               </button>
@@ -1060,7 +1157,18 @@ export function BarberOperations({
                 </button>
               )}
             </div>
-            <p className="text-sm text-muted-foreground sm:col-span-2 lg:col-span-3">
+            <p
+              id="barber-availability-status"
+              role="status"
+              className="text-sm text-muted-foreground sm:col-span-2 xl:col-span-3"
+            >
+              {loadingAvailability
+                ? "A consultar horários disponíveis…"
+                : availabilityQuery && !displaySlots.length
+                  ? "Sem horários disponíveis para esta seleção."
+                  : ""}
+            </p>
+            <p className="text-sm text-muted-foreground sm:col-span-2 xl:col-span-3">
               A disponibilidade é calculada no servidor com horários, serviço,
               ausências e marcações ativas; a gravação repete as validações
               dentro de uma transação.
@@ -1082,5 +1190,22 @@ function Metric({ label, value }: { label: string; value: number }) {
       <p className="text-sm text-muted-foreground">{label}</p>
       <p className="text-2xl font-semibold">{value}</p>
     </div>
+  );
+}
+
+export function AppointmentStatusBadge({
+  status,
+  fallbackLabel,
+}: {
+  status: string;
+  fallbackLabel?: string;
+}) {
+  const presentation = appointmentStatusPresentation(status);
+  return (
+    <span
+      className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-medium no-underline ${presentation.className}`}
+    >
+      {presentation.label || fallbackLabel || status}
+    </span>
   );
 }

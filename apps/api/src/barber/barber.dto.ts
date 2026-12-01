@@ -79,11 +79,33 @@ export class ReplaceWorkingHoursDto {
   periods!: WorkingHoursDto[];
 }
 
+export class WorkingHoursQueryDto {
+  @IsOptional() @IsUUID() professionalId?: string;
+}
+
 export class AvailabilityQueryDto {
   @IsUUID() serviceId!: string;
   @IsDateString() date!: string;
   @IsOptional() @IsUUID() professionalId?: string;
+  @IsOptional() @IsUUID() clientId?: string;
   @IsOptional() @IsUUID() excludingAppointmentId?: string;
+}
+
+export class AvailabilityExceptionQueryDto {
+  @IsOptional() @IsDateString({ strict: true }) from?: string;
+  @IsOptional() @IsDateString({ strict: true }) to?: string;
+  @IsOptional() @IsUUID() professionalId?: string;
+}
+
+export class AppointmentQueryDto {
+  @IsOptional() @IsDateString({ strict: true }) from?: string;
+  @IsOptional() @IsDateString({ strict: true }) to?: string;
+  @IsOptional() @IsDateString({ strict: true }) date?: string;
+  @IsOptional() @IsUUID() professionalId?: string;
+  @IsOptional() @IsUUID() clientId?: string;
+  @IsOptional()
+  @IsIn(['PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED'])
+  status?: string;
 }
 
 export class AvailabilityExceptionDto {

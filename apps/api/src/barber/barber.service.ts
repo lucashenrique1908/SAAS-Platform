@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import type { OrganizationMembership } from '../organizations/organization-membership.entity.js';
 import { User } from '../users/user.entity.js';
 import {
@@ -263,12 +263,27 @@ export class BarberServiceLayer {
         where: { organizationId: orgId },
         order: { fullName: 'ASC' },
       });
-    const professional = await this.ownProfessional(orgId, userId, membership);
-    if (!professional) return [];
+    const [direct, managed] = await Promise.all([
+      this.professionals.find({
+        where: { organizationId: orgId, userId },
+        select: { id: true },
+      }),
+      this.managers.find({
+        where: { organizationId: orgId, userId },
+        select: { professionalId: true },
+      }),
+    ]);
+    const professionalIds = [
+      ...new Set([
+        ...direct.map((item) => item.id),
+        ...managed.map((item) => item.professionalId),
+      ]),
+    ];
+    if (!professionalIds.length) return [];
     return this.clients.find({
       where: {
         organizationId: orgId,
-        responsibleProfessionalId: professional.id,
+        responsibleProfessionalId: In(professionalIds),
       },
       order: { fullName: 'ASC' },
     });

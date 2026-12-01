@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { Dialog } from "@base-ui/react/dialog";
 import {
   Boxes,
   Building2,
@@ -52,6 +53,15 @@ export function WorkspaceShell({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    function closeOnDesktop(event: MediaQueryListEvent) {
+      if (event.matches) setMobileOpen(false);
+    }
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, [mobileOpen]);
   const pathname = usePathname();
   const router = useRouter();
   const { organization, role, permissions, modules } = workspace;
@@ -134,14 +144,31 @@ export function WorkspaceShell({
   return (
     <div className="flex min-h-screen flex-col bg-muted/30">
       <header className="sticky top-0 z-30 flex min-h-16 items-center gap-3 border-b bg-background px-4 sm:px-6">
-        <button
-          aria-label="Open navigation"
-          className="rounded-md border p-2 lg:hidden"
-          onClick={() => setMobileOpen(true)}
-          type="button"
-        >
-          <Menu className="size-4" />
-        </button>
+        <Dialog.Root open={mobileOpen} onOpenChange={setMobileOpen}>
+          <Dialog.Trigger
+            aria-label="Open navigation"
+            className="rounded-md border p-2 lg:hidden"
+          >
+            <Menu className="size-4" />
+          </Dialog.Trigger>
+          <Dialog.Portal>
+            <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/40" />
+            <Dialog.Popup className="fixed inset-y-0 left-0 z-50 w-72 max-w-full overflow-y-auto bg-background shadow-xl">
+              <div className="flex items-center justify-between border-b p-4">
+                <Dialog.Title className="min-w-0 break-words font-semibold">
+                  {organization.name}
+                </Dialog.Title>
+                <Dialog.Close
+                  aria-label="Close navigation"
+                  className="rounded-md p-2"
+                >
+                  <X className="size-4" />
+                </Dialog.Close>
+              </div>
+              {sidebar}
+            </Dialog.Popup>
+          </Dialog.Portal>
+        </Dialog.Root>
         <Link
           className="flex min-w-0 items-center gap-3"
           href={`/workspace/${organization.slug}`}
@@ -226,30 +253,6 @@ export function WorkspaceShell({
           </div>
           {sidebar}
         </aside>
-        {mobileOpen && (
-          <div
-            className="fixed inset-0 z-50 bg-black/40 lg:hidden"
-            onClick={() => setMobileOpen(false)}
-          >
-            <aside
-              className="h-full w-72 bg-background shadow-xl"
-              onClick={(event) => event.stopPropagation()}
-            >
-              <div className="flex items-center justify-between border-b p-4">
-                <span className="font-semibold">{organization.name}</span>
-                <button
-                  aria-label="Close navigation"
-                  className="rounded-md p-2"
-                  onClick={() => setMobileOpen(false)}
-                  type="button"
-                >
-                  <X className="size-4" />
-                </button>
-              </div>
-              {sidebar}
-            </aside>
-          </div>
-        )}
         <WorkspaceContext.Provider value={{ workspace, profile }}>
           <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
             {children}
