@@ -1,3 +1,11 @@
+import { createHmac, randomBytes } from 'node:crypto';
+import { CreateBarberNotificationSettings1764000000000 } from '../src/database/migrations/1764000000000-CreateBarberNotificationSettings.js';
+import { CreateBarberNotificationQueue1764100000000 } from '../src/database/migrations/1764100000000-CreateBarberNotificationQueue.js';
+import { CreateBarberNotificationTemplates1764200000000 } from '../src/database/migrations/1764200000000-CreateBarberNotificationTemplates.js';
+import { AddBarberPreviousAppointmentTime1764300000000 } from '../src/database/migrations/1764300000000-AddBarberPreviousAppointmentTime.js';
+import { CreateBarberWebhookInbox1764400000000 } from '../src/database/migrations/1764400000000-CreateBarberWebhookInbox.js';
+import { BarberEmailProvider } from '../src/barber/barber-email-provider.js';
+import { BarberNotificationWorker } from '../src/barber/barber-notification-worker.service.js';
 import { ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
@@ -17,12 +25,18 @@ const validPassword = 'correct horse battery staple';
 describe('Authentication and authorization (e2e)', () => {
   let app: import('@nestjs/common').INestApplication<App>;
   let dataSource: DataSource;
+  const webhookSigningKey = randomBytes(32);
   const deliveredTokens = {
     verification: [] as string[],
     reset: [] as string[],
     invitations: [] as Array<{ email: string; token: string }>,
   };
   let shouldFailEmailDelivery = false;
+  const barberProvider = {
+    send: vi.fn<BarberEmailProvider['send']>(async () => ({
+      providerId: 'barber-fake-id',
+    })),
+  };
 
   const emailProvider = {
     sendVerificationEmail: vi.fn(async (_email: string, token: string) => {
@@ -48,14 +62,20 @@ describe('Authentication and authorization (e2e)', () => {
   };
 
   beforeAll(async () => {
+    vi.stubEnv(
+      'BARBER_RESEND_WEBHOOK_SECRET',
+      `whsec_${webhookSigningKey.toString('base64')}`,
+    );
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
       .overrideProvider(TransactionalEmailService)
       .useValue(emailProvider)
+      .overrideProvider(BarberEmailProvider)
+      .useValue(barberProvider)
       .compile();
 
-    app = moduleFixture.createNestApplication();
+    app = moduleFixture.createNestApplication({ rawBody: true });
     app.use(cookieParser());
     app.useGlobalPipes(
       new ValidationPipe({
@@ -84,6 +104,7 @@ describe('Authentication and authorization (e2e)', () => {
 
   afterAll(async () => {
     await app?.close();
+    vi.unstubAllEnvs();
   });
 
   function withCsrf<T extends { set: (name: string, value: string) => T }>(
@@ -126,6 +147,314 @@ describe('Authentication and authorization (e2e)', () => {
     return agent;
   }
 
+  it('isolates Barber notification settings and renders editable templates safely', async () => {
+    const owner = await createVerifiedUser('sprint7-owner@example.test');
+    const outsider = await createVerifiedUser('sprint7-outsider@example.test');
+    const slug = (await owner.get('/auth/me').expect(200)).body.memberships[0]
+      .organizationSlug as string;
+    const barber = `/organizations/${slug}/barber`;
+    const notifications = `${barber}/notifications`;
+    await withCsrf(owner.patch(`/organizations/${slug}/modules`))
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    const defaults = (await owner.get(`${notifications}/settings`).expect(200))
+      .body;
+    expect(defaults).toEqual({
+      enabled: false,
+      requireClientEmail: false,
+      retentionDays: 90,
+      eventTypes: [],
+      reminderMinutes: [1440, 60],
+      dailySummaryTime: null,
+    });
+    await outsider.get(`${notifications}/settings`).expect(404);
+    const [organization] = await dataSource.query<{ id: string }[]>(
+      'SELECT id FROM organizations WHERE slug=$1',
+      [slug],
+    );
+    const profile = await outsider.get('/auth/me').expect(200);
+    const repository = dataSource.getRepository(OrganizationMembership);
+    const membership = await repository.save(
+      repository.create({
+        userId: profile.body.id as string,
+        organizationId: organization.id,
+        role: 'member',
+        permissions: ['barber:read'],
+      }),
+    );
+    await outsider.get(`${notifications}/settings`).expect(403);
+    await outsider.get(`${notifications}/history`).expect(200);
+    const withoutAccount = await withCsrf(owner.post(`${barber}/professionals`))
+      .send({ displayName: 'Profissional sem conta' })
+      .expect(201);
+    const preference = `${notifications}/preferences/${withoutAccount.body.id as string}`;
+    await withCsrf(outsider.put(preference))
+      .send({ eventTypes: [] })
+      .expect(404);
+    await withCsrf(owner.put(preference))
+      .send({ eventTypes: ['CREATED'] })
+      .expect(200);
+    await repository.update(membership.id, { role: 'admin' });
+    await outsider.get(`${notifications}/settings`).expect(200);
+    await withCsrf(outsider.put(preference))
+      .send({ eventTypes: [] })
+      .expect(200);
+    await withCsrf(owner.put(`${notifications}/settings`))
+      .send({ ...defaults, reminderMinutes: [60, 60] })
+      .expect(400);
+    await withCsrf(owner.put(`${notifications}/settings`))
+      .send({
+        ...defaults,
+        enabled: true,
+        requireClientEmail: true,
+        eventTypes: ['CUSTOMER_CREATED'],
+      })
+      .expect(200);
+    await withCsrf(owner.post(`${barber}/clients`))
+      .send({ fullName: 'Cliente de teste', phone: '+351 910 000 007' })
+      .expect(400);
+    const template = `${notifications}/templates/customer-created`;
+    await withCsrf(owner.put(template))
+      .send({ subject: ' {{unknown}} ', body: 'x' })
+      .expect(400);
+    await withCsrf(owner.put(template))
+      .send({ subject: 'Olá {{customer}}', body: 'Marcação: {{appointment}}' })
+      .expect(200);
+    const preview = await withCsrf(owner.post(`${template}/preview`))
+      .send({ subject: 'Olá {{customer}}', body: 'Marcação: {{appointment}}' })
+      .expect(201);
+    expect(preview.body.subject).toBe('Olá Cliente Exemplo');
+    await withCsrf(owner.delete(template)).expect(200);
+    await owner
+      .get(`${notifications}/history`)
+      .expect(200, { rows: [], page: 1, hasMore: false });
+    await owner
+      .get(`${notifications}/history-csv`)
+      .expect(200)
+      .expect('Content-Type', /text\/csv/);
+    await request(app.getHttpServer())
+      .post('/barber/webhooks/resend')
+      .send({})
+      .expect(401);
+  });
+  it('queues appointment notices with the booking and safely claims them once', async () => {
+    barberProvider.send.mockClear();
+    const owner = await createVerifiedUser('sprint7-worker@example.test');
+    const account = (await owner.get('/auth/me').expect(200)).body;
+    const slug = account.memberships[0].organizationSlug as string;
+    const barber = `/organizations/${slug}/barber`;
+    await withCsrf(owner.patch(`/organizations/${slug}/modules`))
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    await withCsrf(owner.put(`${barber}/notifications/settings`))
+      .send({
+        enabled: true,
+        requireClientEmail: false,
+        retentionDays: 90,
+        eventTypes: ['CUSTOMER_CREATED', 'CUSTOMER_PENDING_REMINDER'],
+        reminderMinutes: [60, 1440],
+        dailySummaryTime: null,
+      })
+      .expect(200);
+    const professionalId = (
+      await withCsrf(owner.post(`${barber}/professionals`))
+        .send({
+          displayName: 'Profissional de teste',
+          email: 'sprint7-professional@example.test',
+        })
+        .expect(201)
+    ).body.id as string;
+    const serviceId = (
+      await withCsrf(owner.post(`${barber}/services`))
+        .send({ name: 'Corte teste', priceCents: 1500, durationMinutes: 30 })
+        .expect(201)
+    ).body.id as string;
+    const clientId = (
+      await withCsrf(owner.post(`${barber}/clients`))
+        .send({
+          fullName: 'Cliente de teste',
+          phone: '+351 910 000 005',
+          email: 'sprint7-client@example.test',
+        })
+        .expect(201)
+    ).body.id as string;
+    await withCsrf(owner.put(`${barber}/professional-services`))
+      .send({ professionalId, serviceId, enabled: true })
+      .expect(200);
+    const date = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: 'Europe/Lisbon',
+    }).format(Date.now() + 4 * 86400000);
+    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+    const periods = [{ weekday, startTime: '09:00', endTime: '17:00' }];
+    await withCsrf(owner.put(`${barber}/working-hours`))
+      .send({ periods })
+      .expect(200);
+    await withCsrf(owner.put(`${barber}/working-hours`))
+      .send({ periods, professionalId })
+      .expect(200);
+    const appointmentId = (
+      await withCsrf(owner.post(`${barber}/appointments`))
+        .send({ professionalId, serviceId, clientId, date, startTime: '10:00' })
+        .expect(201)
+    ).body.id as string;
+    const jobs = await dataSource.query<
+      { event_type: string; status: string }[]
+    >(
+      'SELECT event_type,status FROM barber_notifications WHERE appointment_id=$1',
+      [appointmentId],
+    );
+    expect(
+      jobs.filter((job) => job.event_type.endsWith('REMINDER')),
+    ).toHaveLength(2);
+    expect(jobs.filter((job) => job.status === 'QUEUED')).toHaveLength(3);
+    const sendWebhook = async (type: 'email.delivered' | 'email.failed') => {
+      const webhookId = `msg_barber_test_${type}`;
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const payload = JSON.stringify({
+        type,
+        data: { email_id: 'barber-fake-id' },
+      });
+      const signature = createHmac('sha256', webhookSigningKey)
+        .update(`${webhookId}.${timestamp}.${payload}`)
+        .digest('base64');
+      await request(app.getHttpServer())
+        .post('/barber/webhooks/resend')
+        .set('Content-Type', 'application/json')
+        .set('svix-id', webhookId)
+        .set('svix-timestamp', timestamp)
+        .set('svix-signature', `v1,${signature}`)
+        .send(payload)
+        .expect(204);
+    };
+    barberProvider.send.mockImplementationOnce(async () => {
+      await sendWebhook('email.failed');
+      return { providerId: 'barber-fake-id' };
+    });
+    const worker = app.get(BarberNotificationWorker);
+    await Promise.all([worker.processBatch(), worker.processBatch()]);
+    expect(barberProvider.send).toHaveBeenCalledTimes(1);
+    const failed = await owner
+      .get(`${barber}/notifications/history?status=FAILED`)
+      .expect(200);
+    expect(failed.body.rows).toHaveLength(1);
+    await sendWebhook('email.delivered');
+    await sendWebhook('email.delivered');
+    await sendWebhook('email.failed');
+    const delivered = await owner
+      .get(`${barber}/notifications/history?status=DELIVERED`)
+      .expect(200);
+    expect(delivered.body.rows).toHaveLength(1);
+    await withCsrf(
+      owner.patch(`${barber}/appointments/${appointmentId}/status`),
+    )
+      .send({ status: 'CANCELLED' })
+      .expect(200);
+    const cancelled = await owner
+      .get(`${barber}/notifications/history?status=CANCELLED`)
+      .expect(200);
+    expect(cancelled.body.rows).toHaveLength(2);
+    const second = await withCsrf(owner.post(`${barber}/appointments`))
+      .send({ professionalId, serviceId, clientId, date, startTime: '11:00' })
+      .expect(201);
+    const [retryJob] = await dataSource.query<{ id: string }[]>(
+      "SELECT id FROM barber_notifications WHERE appointment_id=$1 AND event_type='CUSTOMER_CREATED'",
+      [second.body.id as string],
+    );
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      barberProvider.send.mockResolvedValueOnce({
+        reason: 'PROVIDER_UNAVAILABLE',
+        retryable: true,
+      });
+      await worker.processBatch();
+      const [result] = await dataSource.query<
+        { status: string; attempts: number; scheduled: boolean }[]
+      >(
+        'SELECT status,attempts,due_at > now() AS scheduled FROM barber_notifications WHERE id=$1',
+        [retryJob.id],
+      );
+      expect(result.attempts).toBe(attempt);
+      expect(result.status).toBe(attempt === 4 ? 'FAILED' : 'QUEUED');
+      if (attempt < 4) {
+        expect(result.scheduled).toBe(true);
+        await dataSource.query(
+          'UPDATE barber_notifications SET due_at=now() WHERE id=$1',
+          [retryJob.id],
+        );
+      }
+    }
+    const resend = `${barber}/notifications/history/${retryJob.id}/resend`;
+    await withCsrf(owner.post(resend)).expect(201);
+    await withCsrf(owner.post(resend)).expect(409);
+    barberProvider.send.mockResolvedValueOnce({
+      providerId: 'barber-retry-fake-id',
+    });
+    await worker.processBatch();
+    const [resubmitted] = await dataSource.query<{ status: string }[]>(
+      'SELECT status FROM barber_notifications WHERE parent_id=$1',
+      [retryJob.id],
+    );
+    expect(resubmitted.status).toBe('SENT');
+    await dataSource.query(
+      "UPDATE barber_appointments SET starts_at=now(),ends_at=now()+interval '30 minutes' WHERE id=$1",
+      [second.body.id as string],
+    );
+    await dataSource.query(
+      "UPDATE barber_notifications SET updated_at=now()-interval '100 days' WHERE appointment_id=$1 AND status='CANCELLED'",
+      [appointmentId],
+    );
+    await withCsrf(owner.put(`${barber}/notifications/settings`))
+      .send({
+        enabled: true,
+        requireClientEmail: false,
+        retentionDays: 90,
+        eventTypes: ['PROFESSIONAL_DAILY_SUMMARY'],
+        reminderMinutes: [60],
+        dailySummaryTime: '00:00',
+      })
+      .expect(200);
+    barberProvider.send.mockClear();
+    barberProvider.send.mockResolvedValueOnce({
+      providerId: 'barber-daily-fake-id',
+    });
+    await worker.processBatch();
+    await worker.processBatch();
+    expect(barberProvider.send).toHaveBeenCalledTimes(1);
+    expect(barberProvider.send.mock.calls[0][0]).toMatchObject({
+      to: 'sprint7-professional@example.test',
+      text: expect.stringContaining('Corte teste') as unknown,
+    });
+    const retained = await dataSource.query<unknown[]>(
+      "SELECT id FROM barber_notifications WHERE appointment_id=$1 AND status='CANCELLED'",
+      [appointmentId],
+    );
+    expect(retained).toHaveLength(0);
+  });
+  it('rolls back and reapplies notification migrations in the isolated database', async () => {
+    const migrations = [
+      new CreateBarberNotificationSettings1764000000000(),
+      new CreateBarberNotificationQueue1764100000000(),
+      new CreateBarberNotificationTemplates1764200000000(),
+      new AddBarberPreviousAppointmentTime1764300000000(),
+      new CreateBarberWebhookInbox1764400000000(),
+    ];
+    const runner = dataSource.createQueryRunner();
+    await runner.startTransaction();
+    try {
+      for (const migration of [...migrations].reverse())
+        await migration.down(runner);
+      expect(await runner.hasTable('barber_notifications')).toBe(false);
+      expect(await runner.hasTable('barber_webhook_inbox')).toBe(false);
+      for (const migration of migrations) await migration.up(runner);
+      expect(await runner.hasTable('barber_notifications')).toBe(true);
+      expect(await runner.hasTable('barber_webhook_inbox')).toBe(true);
+      expect(
+        await runner.hasColumn('barber_notifications', 'previous_start'),
+      ).toBe(true);
+    } finally {
+      await runner.rollbackTransaction();
+      await runner.release();
+    }
+  });
   it('keeps the existing root endpoint public', async () => {
     await request(app.getHttpServer()).get('/').expect(200, 'Hello World!');
   });

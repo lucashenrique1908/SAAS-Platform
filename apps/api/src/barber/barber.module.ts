@@ -1,3 +1,14 @@
+import { BarberNotificationWebhookController } from './barber-notification-webhook.controller.js';
+import { BarberNotificationEventsService } from './barber-notification-events.service.js';
+import { BarberNotificationTemplatesService } from './barber-notification-templates.service.js';
+import { BarberNotificationManagementController } from './barber-notification-management.controller.js';
+import { BarberNotificationWorker } from './barber-notification-worker.service.js';
+import {
+  BarberEmailProvider,
+  ResendBarberEmailProvider,
+} from './barber-email-provider.js';
+import { BarberNotificationSettingsController } from './barber-notification-settings.controller.js';
+import { BarberNotificationSettingsService } from './barber-notification-settings.service.js';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { OrganizationAccessGuard } from '../auth/guards/organization-access.guard.js';
@@ -42,12 +53,23 @@ import { BarberSchedulingService } from './barber-scheduling.service.js';
       BarberAppointment,
     ]),
   ],
-  controllers: [BarberController, BarberCustomerController],
+  controllers: [
+    BarberController,
+    BarberCustomerController,
+    BarberNotificationSettingsController,
+    BarberNotificationManagementController,
+    BarberNotificationWebhookController,
+  ],
   providers: [
     OrganizationAccessGuard,
     BarberAccessGuard,
     BarberServiceLayer,
     BarberSchedulingService,
+    BarberNotificationSettingsService,
+    BarberNotificationEventsService,
+    BarberNotificationTemplatesService,
+    BarberNotificationWorker,
+    { provide: BarberEmailProvider, useClass: ResendBarberEmailProvider },
   ],
 })
 export class BarberModule {}
