@@ -27,10 +27,13 @@ import {
   ProfessionalServiceDto,
   ServiceDto,
   AppointmentDto,
+  AppointmentQueryDto,
   AppointmentStatusDto,
   AvailabilityExceptionDto,
+  AvailabilityExceptionQueryDto,
   AvailabilityQueryDto,
   ReplaceWorkingHoursDto,
+  WorkingHoursQueryDto,
 } from './barber.dto.js';
 import { BarberServiceLayer } from './barber.service.js';
 import { BarberSchedulingService } from './barber-scheduling.service.js';
@@ -208,11 +211,13 @@ export class BarberController {
   @RequireModulePermissions('barber:read')
   workingHours(
     @Req() req: AuthenticatedRequest,
-    @Query('professionalId') professionalId?: string,
+    @Query() query: WorkingHoursQueryDto,
   ) {
     return this.scheduling.getWorkingHours(
       req.organization!.id,
-      professionalId,
+      req.authUser!.id,
+      req.organizationMembership!,
+      query.professionalId,
     );
   }
 
@@ -237,16 +242,26 @@ export class BarberController {
     @Req() req: AuthenticatedRequest,
     @Query() query: AvailabilityQueryDto,
   ) {
-    return this.scheduling.availability(req.organization!.id, query);
+    return this.scheduling.availability(
+      req.organization!.id,
+      req.authUser!.id,
+      req.organizationMembership!,
+      query,
+    );
   }
 
   @Get('availability-exceptions')
   @RequireModulePermissions('barber:read')
   availabilityExceptions(
     @Req() req: AuthenticatedRequest,
-    @Query() query: { from?: string; to?: string; professionalId?: string },
+    @Query() query: AvailabilityExceptionQueryDto,
   ) {
-    return this.scheduling.listExceptions(req.organization!.id, query);
+    return this.scheduling.listExceptions(
+      req.organization!.id,
+      req.authUser!.id,
+      req.organizationMembership!,
+      query,
+    );
   }
 
   @Get('availability-exceptions/:id')
@@ -255,7 +270,12 @@ export class BarberController {
     @Req() req: AuthenticatedRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    return this.scheduling.getException(req.organization!.id, id);
+    return this.scheduling.getException(
+      req.organization!.id,
+      id,
+      req.authUser!.id,
+      req.organizationMembership!,
+    );
   }
 
   @Post('availability-exceptions')
@@ -306,15 +326,7 @@ export class BarberController {
   @RequireModulePermissions('barber:read')
   appointments(
     @Req() req: AuthenticatedRequest,
-    @Query()
-    query: {
-      from?: string;
-      to?: string;
-      date?: string;
-      professionalId?: string;
-      clientId?: string;
-      status?: string;
-    },
+    @Query() query: AppointmentQueryDto,
   ) {
     return this.scheduling.listAppointments(
       req.organization!.id,

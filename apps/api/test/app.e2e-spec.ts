@@ -9,6 +9,7 @@ import { AppModule } from './../src/app.module.js';
 import { hashOpaqueToken } from './../src/auth/auth-token.utils.js';
 import { TransactionalEmailService } from './../src/auth/transactional-email.service.js';
 import { OrganizationMembership } from './../src/organizations/organization-membership.entity.js';
+import { PreserveBarberAppointmentHistory1763900000000 } from '../src/database/migrations/1763900000000-PreserveBarberAppointmentHistory.js';
 
 const trustedOrigin = 'http://localhost:3000';
 const validPassword = 'correct horse battery staple';
@@ -902,6 +903,13 @@ describe('Authentication and authorization (e2e)', () => {
         (slot: { startTime: string }) => slot.startTime === '10:00',
       ),
     ).toBe(true);
+    for (const startTime of ['09:00', '09:15', '09:30']) {
+      expect(
+        available.body.some(
+          (slot: { startTime: string }) => slot.startTime === startTime,
+        ),
+      ).toBe(true);
+    }
     expect(
       available.body.some(
         (slot: { startTime: string }) => slot.startTime === '12:00',
@@ -915,6 +923,42 @@ describe('Authentication and authorization (e2e)', () => {
       date: localDate,
       startTime: '10:00',
     };
+    await withCsrf(owner.post(`/organizations/${slug}/barber/appointments`))
+      .send({ ...payload, startTime: '09:07' })
+      .expect(400);
+    await withCsrf(owner.post(`/organizations/${slug}/barber/appointments`))
+      .send({ ...payload, startTime: '08:45' })
+      .expect(409);
+    const gridAppointment = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/appointments`),
+    )
+      .send({ ...payload, startTime: '09:00' })
+      .expect(201);
+    for (const invalidTime of ['09:07', '09:22']) {
+      await withCsrf(
+        owner.put(
+          `/organizations/${slug}/barber/appointments/${gridAppointment.body.id}`,
+        ),
+      )
+        .send({ ...payload, startTime: invalidTime })
+        .expect(400);
+    }
+    expect(
+      (
+        await owner
+          .get(
+            `/organizations/${slug}/barber/appointments/${gridAppointment.body.id}`,
+          )
+          .expect(200)
+      ).body.startsAt,
+    ).toBe(gridAppointment.body.startsAt);
+    await withCsrf(
+      owner.patch(
+        `/organizations/${slug}/barber/appointments/${gridAppointment.body.id}/status`,
+      ),
+    )
+      .send({ status: 'CANCELLED' })
+      .expect(200);
     const [first, second] = await Promise.all([
       withCsrf(owner.post(`/organizations/${slug}/barber/appointments`)).send(
         payload,
@@ -1041,6 +1085,9 @@ describe('Authentication and authorization (e2e)', () => {
     const member = await createVerifiedUser(
       'barber-read-scope-member@example.test',
     );
+    const unassignedMember = await createVerifiedUser(
+      'barber-read-scope-unassigned@example.test',
+    );
     const otherOwner = await createVerifiedUser(
       'barber-read-scope-outsider@example.test',
     );
@@ -1048,6 +1095,9 @@ describe('Authentication and authorization (e2e)', () => {
       .organizationSlug as string;
     const memberId = (await member.get('/auth/me').expect(200)).body
       .id as string;
+    const unassignedMemberId = (
+      await unassignedMember.get('/auth/me').expect(200)
+    ).body.id as string;
 
     await withCsrf(owner.post(`/organizations/${slug}/members`))
       .send({ email: 'barber-read-scope-admin@example.test', role: 'admin' })
@@ -1055,10 +1105,23 @@ describe('Authentication and authorization (e2e)', () => {
     await withCsrf(owner.post(`/organizations/${slug}/members`))
       .send({ email: 'barber-read-scope-member@example.test', role: 'member' })
       .expect(201);
+    await withCsrf(owner.post(`/organizations/${slug}/members`))
+      .send({
+        email: 'barber-read-scope-unassigned@example.test',
+        role: 'member',
+      })
+      .expect(201);
     await withCsrf(
       owner.patch(`/organizations/${slug}/members/${memberId}/permissions`),
     )
       .send({ permissions: ['barber:read', 'barber:write'] })
+      .expect(200);
+    await withCsrf(
+      owner.patch(
+        `/organizations/${slug}/members/${unassignedMemberId}/permissions`,
+      ),
+    )
+      .send({ permissions: ['barber:read'] })
       .expect(200);
     await withCsrf(owner.patch(`/organizations/${slug}/modules`))
       .send({ key: 'barber', enabled: true })
@@ -1126,6 +1189,19 @@ describe('Authentication and authorization (e2e)', () => {
         responsibleProfessionalId: otherProfessional.body.id,
       })
       .expect(201);
+    const privateException = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/availability-exceptions`),
+    )
+      .send({
+        professionalId: otherProfessional.body.id,
+        type: 'ABSENCE',
+        date: '2026-12-01',
+        startTime: '14:00',
+        endDate: '2026-12-01',
+        endTime: '15:00',
+        reason: 'Private professional absence',
+      })
+      .expect(201);
     const managedClient = await withCsrf(
       owner.post(`/organizations/${slug}/barber/clients`),
     )
@@ -1161,6 +1237,40 @@ describe('Authentication and authorization (e2e)', () => {
         .send({ professionalId, periods })
         .expect(200);
     }
+    expect(
+      (await member.get(`/organizations/${slug}/barber/clients`).expect(200))
+        .body,
+    ).toHaveLength(2);
+    await member
+      .get(
+        `/organizations/${slug}/barber/working-hours?professionalId=${otherProfessional.body.id}`,
+      )
+      .expect(404);
+    const forbiddenAvailability = new URLSearchParams({
+      serviceId: service.body.id,
+      professionalId: otherProfessional.body.id,
+      date: localDate,
+    });
+    expect(
+      (
+        await member
+          .get(
+            `/organizations/${slug}/barber/availability?${forbiddenAvailability}`,
+          )
+          .expect(200)
+      ).body,
+    ).toHaveLength(0);
+    const memberExceptions = await member
+      .get(`/organizations/${slug}/barber/availability-exceptions`)
+      .expect(200);
+    expect(memberExceptions.body).not.toContainEqual(
+      expect.objectContaining({ id: privateException.body.id }),
+    );
+    await member
+      .get(
+        `/organizations/${slug}/barber/availability-exceptions/${privateException.body.id}`,
+      )
+      .expect(404);
 
     const appointment = async (
       clientId: string,
@@ -1272,11 +1382,624 @@ describe('Authentication and authorization (e2e)', () => {
       'Private Portfolio Client',
     );
 
+    const unassignedAppointments = await unassignedMember
+      .get(appointmentsPath)
+      .expect(200);
+    expect(unassignedAppointments.body).toEqual([]);
+    await unassignedMember
+      .get(`/organizations/${slug}/barber/dashboard`)
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body.upcoming).toEqual([]);
+        expect(body.today).toBe(0);
+      });
+    await unassignedMember
+      .get(`${appointmentsPath}/${authorizedAppointment.body.id}`)
+      .expect(404);
+    await withCsrf(
+      unassignedMember.patch(
+        `${appointmentsPath}/${authorizedAppointment.body.id}/status`,
+      ),
+    )
+      .send({ status: 'CANCELLED' })
+      .expect(403);
+
     await otherOwner
       .get(`${appointmentsPath}/${authorizedAppointment.body.id}`)
       .expect(404);
     await otherOwner.get(appointmentsPath).expect(404);
     await otherOwner.get(`/organizations/${slug}/barber/dashboard`).expect(404);
+  });
+
+  it('validates appointment, exception and working-hours query filters', async () => {
+    const owner = await createVerifiedUser('barber-filters-owner@example.test');
+    const slug = (await owner.get('/auth/me').expect(200)).body.memberships[0]
+      .organizationSlug as string;
+    await withCsrf(owner.patch(`/organizations/${slug}/modules`))
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    const appointments = `/organizations/${slug}/barber/appointments`;
+    for (const query of [
+      'date=not-a-date',
+      'date=2026-02-30',
+      'from=not-a-date',
+      'to=not-a-date',
+      'from=2026-04-02T10%3A00%3A00.000Z&to=2026-04-02T09%3A00%3A00.000Z',
+      'professionalId=invalid',
+      'clientId=invalid',
+      'status=UNKNOWN',
+      'status=',
+    ]) {
+      await owner.get(`${appointments}?${query}`).expect(400);
+    }
+    await owner.get(appointments).expect(200, []);
+    await owner
+      .get(
+        `${appointments}?from=2026-04-02T09%3A00%3A00.000Z&to=2026-04-02T10%3A00%3A00.000Z&status=PENDING`,
+      )
+      .expect(200, []);
+    await owner
+      .get(
+        `/organizations/${slug}/barber/availability-exceptions?from=not-a-date`,
+      )
+      .expect(400);
+    await owner
+      .get(
+        `/organizations/${slug}/barber/availability-exceptions?professionalId=invalid`,
+      )
+      .expect(400);
+    await owner
+      .get(`/organizations/${slug}/barber/working-hours?professionalId=invalid`)
+      .expect(400);
+  });
+
+  it('rejects working-hour changes that invalidate active future appointments', async () => {
+    const owner = await createVerifiedUser('barber-hours-owner@example.test');
+    const slug = (await owner.get('/auth/me').expect(200)).body.memberships[0]
+      .organizationSlug as string;
+    await withCsrf(owner.patch(`/organizations/${slug}/modules`))
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    const professional = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/professionals`),
+    )
+      .send({ displayName: 'Hours Validation Professional' })
+      .expect(201);
+    const service = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/services`),
+    )
+      .send({
+        name: 'Hours Validation Service',
+        priceCents: 2000,
+        durationMinutes: 30,
+      })
+      .expect(201);
+    await withCsrf(
+      owner.put(`/organizations/${slug}/barber/professional-services`),
+    )
+      .send({
+        professionalId: professional.body.id,
+        serviceId: service.body.id,
+        enabled: true,
+      })
+      .expect(200);
+    const client = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/clients`),
+    )
+      .send({ fullName: 'Hours Client', phone: '+351 910 000 401' })
+      .expect(201);
+    const completedClient = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/clients`),
+    )
+      .send({ fullName: 'Completed Hours Client', phone: '+351 910 000 402' })
+      .expect(201);
+    const target = new Date(Date.now() + 4 * 86_400_000);
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Europe/Lisbon',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      })
+        .formatToParts(target)
+        .map((part) => [part.type, part.value]),
+    );
+    const date = `${parts.year}-${parts.month}-${parts.day}`;
+    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+    const periods = [{ weekday, startTime: '09:00', endTime: '12:00' }];
+    await withCsrf(owner.put(`/organizations/${slug}/barber/working-hours`))
+      .send({ periods })
+      .expect(200);
+    await withCsrf(owner.put(`/organizations/${slug}/barber/working-hours`))
+      .send({ professionalId: professional.body.id, periods })
+      .expect(200);
+    const appointment = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/appointments`),
+    )
+      .send({
+        clientId: client.body.id,
+        professionalId: professional.body.id,
+        serviceId: service.body.id,
+        date,
+        startTime: '10:00',
+      })
+      .expect(201);
+    const narrowedBusiness = [
+      { weekday, startTime: '09:00', endTime: '10:00' },
+    ];
+    const narrowedProfessional = [
+      { weekday, startTime: '10:30', endTime: '12:00' },
+    ];
+    await withCsrf(owner.put(`/organizations/${slug}/barber/working-hours`))
+      .send({ periods: narrowedBusiness })
+      .expect(409);
+    await withCsrf(owner.put(`/organizations/${slug}/barber/working-hours`))
+      .send({
+        professionalId: professional.body.id,
+        periods: narrowedProfessional,
+      })
+      .expect(409);
+    expect(
+      (
+        await owner
+          .get(`/organizations/${slug}/barber/working-hours`)
+          .expect(200)
+      ).body,
+    ).toHaveLength(1);
+    expect(
+      (
+        await owner
+          .get(
+            `/organizations/${slug}/barber/working-hours?professionalId=${professional.body.id}`,
+          )
+          .expect(200)
+      ).body,
+    ).toHaveLength(2);
+    await withCsrf(
+      owner.patch(
+        `/organizations/${slug}/barber/appointments/${appointment.body.id}/status`,
+      ),
+    )
+      .send({ status: 'CANCELLED' })
+      .expect(200);
+    const completed = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/appointments`),
+    )
+      .send({
+        clientId: completedClient.body.id,
+        professionalId: professional.body.id,
+        serviceId: service.body.id,
+        date,
+        startTime: '09:00',
+      })
+      .expect(201);
+    await withCsrf(
+      owner.patch(
+        `/organizations/${slug}/barber/appointments/${completed.body.id}/status`,
+      ),
+    )
+      .send({ status: 'CONFIRMED' })
+      .expect(200);
+    await withCsrf(
+      owner.patch(
+        `/organizations/${slug}/barber/appointments/${completed.body.id}/status`,
+      ),
+    )
+      .send({ status: 'COMPLETED' })
+      .expect(200);
+    await withCsrf(owner.put(`/organizations/${slug}/barber/working-hours`))
+      .send({ periods: [] })
+      .expect(200);
+    await withCsrf(owner.put(`/organizations/${slug}/barber/working-hours`))
+      .send({ professionalId: professional.body.id, periods: [] })
+      .expect(200);
+  });
+
+  it('prevents same-client overlaps while allowing adjacent and cross-organization bookings', async () => {
+    const owner = await createVerifiedUser(
+      'barber-client-conflict-owner@example.test',
+    );
+    const otherOwner = await createVerifiedUser(
+      'barber-client-conflict-other@example.test',
+    );
+    const slug = (await owner.get('/auth/me').expect(200)).body.memberships[0]
+      .organizationSlug as string;
+    await withCsrf(owner.patch(`/organizations/${slug}/modules`))
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    const professional = async (displayName: string) =>
+      withCsrf(owner.post(`/organizations/${slug}/barber/professionals`))
+        .send({ displayName })
+        .expect(201);
+    const firstProfessional = await professional('Conflict Professional One');
+    const secondProfessional = await professional('Conflict Professional Two');
+    const thirdProfessional = await professional('Conflict Professional Three');
+    const service = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/services`),
+    )
+      .send({
+        name: 'Client Conflict Service',
+        priceCents: 2200,
+        durationMinutes: 30,
+      })
+      .expect(201);
+    for (const professionalId of [
+      firstProfessional.body.id as string,
+      secondProfessional.body.id as string,
+      thirdProfessional.body.id as string,
+    ]) {
+      await withCsrf(
+        owner.put(`/organizations/${slug}/barber/professional-services`),
+      )
+        .send({ professionalId, serviceId: service.body.id, enabled: true })
+        .expect(200);
+    }
+    const firstClient = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/clients`),
+    )
+      .send({ fullName: 'Shared Client', phone: '+351 910 000 301' })
+      .expect(201);
+    const secondClient = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/clients`),
+    )
+      .send({ fullName: 'Other Client', phone: '+351 910 000 302' })
+      .expect(201);
+    const thirdClient = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/clients`),
+    )
+      .send({ fullName: 'Rebooking Client', phone: '+351 910 000 303' })
+      .expect(201);
+    const target = new Date(Date.now() + 4 * 86_400_000);
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Europe/Lisbon',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      })
+        .formatToParts(target)
+        .map((part) => [part.type, part.value]),
+    );
+    const date = `${parts.year}-${parts.month}-${parts.day}`;
+    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+    const periods = [{ weekday, startTime: '09:00', endTime: '13:00' }];
+    await withCsrf(owner.put(`/organizations/${slug}/barber/working-hours`))
+      .send({ periods })
+      .expect(200);
+    for (const professionalId of [
+      firstProfessional.body.id as string,
+      secondProfessional.body.id as string,
+      thirdProfessional.body.id as string,
+    ]) {
+      await withCsrf(owner.put(`/organizations/${slug}/barber/working-hours`))
+        .send({ professionalId, periods })
+        .expect(200);
+    }
+    const create = (
+      clientId: string,
+      professionalId: string,
+      startTime: string,
+    ) =>
+      withCsrf(owner.post(`/organizations/${slug}/barber/appointments`)).send({
+        clientId,
+        professionalId,
+        serviceId: service.body.id,
+        date,
+        startTime,
+      });
+    const mainAppointment = await create(
+      firstClient.body.id,
+      firstProfessional.body.id,
+      '10:00',
+    ).expect(201);
+    await create(
+      firstClient.body.id,
+      firstProfessional.body.id,
+      '10:00',
+    ).expect(409);
+    await create(
+      firstClient.body.id,
+      secondProfessional.body.id,
+      '10:00',
+    ).expect(409);
+    await create(
+      firstClient.body.id,
+      secondProfessional.body.id,
+      '10:15',
+    ).expect(409);
+    const adjacent = await create(
+      firstClient.body.id,
+      secondProfessional.body.id,
+      '10:30',
+    ).expect(201);
+    const otherAtSameTime = await create(
+      secondClient.body.id,
+      secondProfessional.body.id,
+      '11:00',
+    ).expect(201);
+    const rebooking = await create(
+      thirdClient.body.id,
+      thirdProfessional.body.id,
+      '12:00',
+    ).expect(201);
+    await withCsrf(
+      owner.put(
+        `/organizations/${slug}/barber/appointments/${rebooking.body.id}`,
+      ),
+    )
+      .send({
+        clientId: firstClient.body.id,
+        professionalId: thirdProfessional.body.id,
+        serviceId: service.body.id,
+        date,
+        startTime: '10:15',
+      })
+      .expect(409);
+
+    const availabilityQuery = new URLSearchParams({
+      serviceId: service.body.id,
+      professionalId: thirdProfessional.body.id,
+      clientId: firstClient.body.id,
+      date,
+    });
+    const filteredSlots = await owner
+      .get(`/organizations/${slug}/barber/availability?${availabilityQuery}`)
+      .expect(200);
+    expect(
+      filteredSlots.body.some(
+        (slot: { startTime: string }) => slot.startTime === '10:15',
+      ),
+    ).toBe(false);
+
+    const concurrent = await Promise.all([
+      create(firstClient.body.id, secondProfessional.body.id, '12:30'),
+      create(firstClient.body.id, thirdProfessional.body.id, '12:30'),
+    ]);
+    expect(
+      concurrent.map((response) => response.status).sort((a, b) => a - b),
+    ).toEqual([201, 409]);
+    await withCsrf(
+      owner.patch(
+        `/organizations/${slug}/barber/appointments/${adjacent.body.id}/status`,
+      ),
+    )
+      .send({ status: 'CANCELLED' })
+      .expect(200);
+    await create(
+      firstClient.body.id,
+      secondProfessional.body.id,
+      '10:30',
+    ).expect(201);
+    expect(mainAppointment.body.clientId).toBe(firstClient.body.id);
+    expect(otherAtSameTime.body.clientId).toBe(secondClient.body.id);
+
+    const otherSlug = (await otherOwner.get('/auth/me').expect(200)).body
+      .memberships[0].organizationSlug as string;
+    await withCsrf(otherOwner.patch(`/organizations/${otherSlug}/modules`))
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    const foreignProfessional = await withCsrf(
+      otherOwner.post(`/organizations/${otherSlug}/barber/professionals`),
+    )
+      .send({ displayName: 'Other Tenant Professional' })
+      .expect(201);
+    const foreignService = await withCsrf(
+      otherOwner.post(`/organizations/${otherSlug}/barber/services`),
+    )
+      .send({
+        name: 'Other Tenant Service',
+        priceCents: 2200,
+        durationMinutes: 30,
+      })
+      .expect(201);
+    await withCsrf(
+      otherOwner.put(
+        `/organizations/${otherSlug}/barber/professional-services`,
+      ),
+    )
+      .send({
+        professionalId: foreignProfessional.body.id,
+        serviceId: foreignService.body.id,
+        enabled: true,
+      })
+      .expect(200);
+    const foreignClient = await withCsrf(
+      otherOwner.post(`/organizations/${otherSlug}/barber/clients`),
+    )
+      .send({ fullName: 'Other Tenant Client', phone: '+351 910 000 304' })
+      .expect(201);
+    const foreignDate = date;
+    const foreignWeekday = new Date(`${foreignDate}T00:00:00Z`).getUTCDay();
+    const foreignPeriods = [
+      { weekday: foreignWeekday, startTime: '09:00', endTime: '13:00' },
+    ];
+    await withCsrf(
+      otherOwner.put(`/organizations/${otherSlug}/barber/working-hours`),
+    )
+      .send({ periods: foreignPeriods })
+      .expect(200);
+    await withCsrf(
+      otherOwner.put(`/organizations/${otherSlug}/barber/working-hours`),
+    )
+      .send({
+        professionalId: foreignProfessional.body.id,
+        periods: foreignPeriods,
+      })
+      .expect(200);
+    await withCsrf(
+      otherOwner.post(`/organizations/${otherSlug}/barber/appointments`),
+    )
+      .send({
+        clientId: foreignClient.body.id,
+        professionalId: foreignProfessional.body.id,
+        serviceId: foreignService.body.id,
+        date: foreignDate,
+        startTime: '10:00',
+      })
+      .expect(201);
+  });
+
+  it('preserves appointment snapshots when professional, client and service records are deleted', async () => {
+    const owner = await createVerifiedUser('barber-history-owner@example.test');
+    const slug = (await owner.get('/auth/me').expect(200)).body.memberships[0]
+      .organizationSlug as string;
+    await withCsrf(owner.patch(`/organizations/${slug}/modules`))
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    const professional = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/professionals`),
+    )
+      .send({ displayName: 'Historical Professional' })
+      .expect(201);
+    const service = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/services`),
+    )
+      .send({
+        name: 'Historical Service',
+        priceCents: 3200,
+        durationMinutes: 30,
+      })
+      .expect(201);
+    await withCsrf(
+      owner.put(`/organizations/${slug}/barber/professional-services`),
+    )
+      .send({
+        professionalId: professional.body.id,
+        serviceId: service.body.id,
+        enabled: true,
+      })
+      .expect(200);
+    const firstClient = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/clients`),
+    )
+      .send({
+        fullName: 'Historical Client One',
+        phone: '+351 910 000 201',
+        email: 'history-one@example.test',
+        responsibleProfessionalId: professional.body.id,
+      })
+      .expect(201);
+    const secondClient = await withCsrf(
+      owner.post(`/organizations/${slug}/barber/clients`),
+    )
+      .send({
+        fullName: 'Historical Client Two',
+        phone: '+351 910 000 202',
+        email: 'history-two@example.test',
+        responsibleProfessionalId: professional.body.id,
+      })
+      .expect(201);
+    const target = new Date(Date.now() + 4 * 86_400_000);
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Europe/Lisbon',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      })
+        .formatToParts(target)
+        .map((part) => [part.type, part.value]),
+    );
+    const date = `${parts.year}-${parts.month}-${parts.day}`;
+    const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+    const periods = [{ weekday, startTime: '09:00', endTime: '12:00' }];
+    await withCsrf(owner.put(`/organizations/${slug}/barber/working-hours`))
+      .send({ periods })
+      .expect(200);
+    await withCsrf(owner.put(`/organizations/${slug}/barber/working-hours`))
+      .send({ professionalId: professional.body.id, periods })
+      .expect(200);
+    const createAppointment = async (clientId: string, startTime: string) =>
+      withCsrf(owner.post(`/organizations/${slug}/barber/appointments`))
+        .send({
+          clientId,
+          professionalId: professional.body.id,
+          serviceId: service.body.id,
+          date,
+          startTime,
+        })
+        .expect(201);
+    const pending = await createAppointment(firstClient.body.id, '09:00');
+    const completed = await createAppointment(secondClient.body.id, '10:00');
+    await withCsrf(
+      owner.patch(
+        `/organizations/${slug}/barber/appointments/${completed.body.id}/status`,
+      ),
+    )
+      .send({ status: 'CONFIRMED' })
+      .expect(200);
+    await withCsrf(
+      owner.patch(
+        `/organizations/${slug}/barber/appointments/${completed.body.id}/status`,
+      ),
+    )
+      .send({ status: 'COMPLETED' })
+      .expect(200);
+
+    await withCsrf(
+      owner.delete(
+        `/organizations/${slug}/barber/professionals/${professional.body.id}`,
+      ),
+    ).expect(200);
+    await dataSource.query(
+      'DELETE FROM barber_clients WHERE id = ANY($1::uuid[])',
+      [[firstClient.body.id, secondClient.body.id]],
+    );
+    await dataSource.query('DELETE FROM barber_services WHERE id = $1', [
+      service.body.id,
+    ]);
+
+    for (const [id, clientName, phone, email, status] of [
+      [
+        pending.body.id,
+        'Historical Client One',
+        '+351 910 000 201',
+        'history-one@example.test',
+        'PENDING',
+      ],
+      [
+        completed.body.id,
+        'Historical Client Two',
+        '+351 910 000 202',
+        'history-two@example.test',
+        'COMPLETED',
+      ],
+    ]) {
+      const history = await owner
+        .get(`/organizations/${slug}/barber/appointments/${id}`)
+        .expect(200);
+      expect(history.body).toMatchObject({
+        professionalId: null,
+        clientId: null,
+        serviceId: null,
+        serviceNameSnapshot: 'Historical Service',
+        priceCentsSnapshot: 3200,
+        durationMinutesSnapshot: 30,
+        professionalNameSnapshot: 'Historical Professional',
+        clientNameSnapshot: clientName,
+        clientPhoneSnapshot: phone,
+        clientEmailSnapshot: email,
+        status,
+      });
+    }
+  });
+
+  it('can roll the history migration back and forward transactionally on the isolated test schema', async () => {
+    const queryRunner = dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+    try {
+      const migration = new PreserveBarberAppointmentHistory1763900000000();
+      await migration.down(queryRunner);
+      await migration.up(queryRunner);
+      await queryRunner.rollbackTransaction();
+    } catch (error) {
+      if (queryRunner.isTransactionActive)
+        await queryRunner.rollbackTransaction();
+      throw error;
+    } finally {
+      await queryRunner.release();
+    }
   });
 
   it('scopes client operations to the responsible professional and preserves clients when the professional is deleted', async () => {

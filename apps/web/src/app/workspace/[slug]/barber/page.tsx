@@ -343,14 +343,14 @@ export default function BarberWorkspacePage() {
                 />
                 <button
                   disabled={busy}
-                  className="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50"
+                  className="rounded-md bg-blue-700 px-4 py-2 text-white disabled:opacity-50"
                 >
                   Guardar perfil
                 </button>
               </form>
             )}
           </section>
-          <div className="grid gap-5 lg:grid-cols-2">
+          <div className="grid gap-5 xl:grid-cols-2">
             <section className="rounded-xl border bg-card p-5">
               <h2 className="text-xl font-semibold">
                 Profissionais{" "}
@@ -428,7 +428,7 @@ export default function BarberWorkspacePage() {
                             onClick={() =>
                               void removeProfessional(String(p.id))
                             }
-                            className="rounded-md border border-destructive/40 px-3 py-2 text-destructive"
+                            className="rounded-md border border-destructive/40 px-3 py-2 text-red-700 dark:text-red-300"
                           >
                             Excluir
                           </button>
@@ -473,7 +473,7 @@ export default function BarberWorkspacePage() {
                   />
                   <button
                     disabled={busy}
-                    className="rounded-md bg-primary px-4 py-2 text-primary-foreground"
+                    className="rounded-md bg-blue-700 px-4 py-2 text-white"
                   >
                     Adicionar profissional
                   </button>
@@ -585,21 +585,21 @@ export default function BarberWorkspacePage() {
                   />
                   <button
                     disabled={busy}
-                    className="rounded-md bg-primary px-4 py-2 text-primary-foreground"
+                    className="rounded-md bg-blue-700 px-4 py-2 text-white"
                   >
                     Adicionar serviço
                   </button>
                 </form>
               )}
             </section>
-            <section className="rounded-xl border bg-card p-5 lg:col-span-2">
+            <section className="rounded-xl border bg-card p-5 xl:col-span-2">
               <h2 className="text-xl font-semibold">
                 Clientes{" "}
                 <span className="text-sm font-normal text-muted-foreground">
                   {clients.length}
                 </span>
               </h2>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {clients.map((c) => (
                   <article key={c.id} className="rounded-lg border p-3">
                     <p className="font-medium">{String(c.fullName)}</p>
@@ -683,7 +683,7 @@ export default function BarberWorkspacePage() {
                   />
                   <button
                     disabled={busy}
-                    className="rounded-md bg-primary px-4 py-2 text-primary-foreground"
+                    className="rounded-md bg-blue-700 px-4 py-2 text-white"
                   >
                     Adicionar cliente
                   </button>
@@ -722,7 +722,8 @@ export default function BarberWorkspacePage() {
                 <select
                   required
                   name="professionalId"
-                  className="rounded-md border bg-background px-3 py-2"
+                  aria-label="Profissional"
+                  className="max-w-full rounded-md border bg-background px-3 py-2"
                 >
                   <option value="">Escolher profissional</option>
                   {professionals.map((p) => (
@@ -734,7 +735,8 @@ export default function BarberWorkspacePage() {
                 <select
                   required
                   name="serviceId"
-                  className="rounded-md border bg-background px-3 py-2"
+                  aria-label="Serviço"
+                  className="max-w-full rounded-md border bg-background px-3 py-2"
                 >
                   <option value="">Escolher serviço</option>
                   {services.map((s) => (
@@ -747,7 +749,7 @@ export default function BarberWorkspacePage() {
                   name="enabled"
                   value="true"
                   disabled={busy}
-                  className="rounded-md bg-primary px-4 py-2 text-primary-foreground"
+                  className="rounded-md bg-blue-700 px-4 py-2 text-white"
                 >
                   Associar serviço
                 </button>
@@ -793,7 +795,8 @@ export default function BarberWorkspacePage() {
                 <select
                   required
                   name="professionalId"
-                  className="rounded-md border bg-background px-3 py-2"
+                  aria-label="Profissional"
+                  className="max-w-full rounded-md border bg-background px-3 py-2"
                 >
                   <option value="">Escolher profissional</option>
                   {professionals.map((p) => (
@@ -805,7 +808,8 @@ export default function BarberWorkspacePage() {
                 <select
                   required
                   name="userId"
-                  className="rounded-md border bg-background px-3 py-2"
+                  aria-label="Member a atribuir"
+                  className="max-w-full rounded-md border bg-background px-3 py-2"
                 >
                   <option value="">Escolher Member</option>
                   {members
@@ -820,7 +824,7 @@ export default function BarberWorkspacePage() {
                   name="enabled"
                   value="true"
                   disabled={busy}
-                  className="rounded-md bg-primary px-4 py-2 text-primary-foreground"
+                  className="rounded-md bg-blue-700 px-4 py-2 text-white"
                 >
                   Atribuir Member
                 </button>
