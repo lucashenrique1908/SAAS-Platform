@@ -7,7 +7,14 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, IsNull, Repository, SelectQueryBuilder } from 'typeorm';
+import {
+  DataSource,
+  IsNull,
+  Repository,
+  SelectQueryBuilder,
+  type EntityManager,
+} from 'typeorm';
+import { financialAggregate } from './barber-payment-totals.js';
 import type { OrganizationMembership } from '../organizations/organization-membership.entity.js';
 import {
   BarberAppointment,
@@ -80,13 +87,18 @@ export class BarberSchedulingService {
     organizationId: string,
     professionalId: string | null,
     userId: string,
+    manager?: EntityManager,
   ) {
     if (!professionalId) return false;
     const [direct, assigned] = await Promise.all([
-      this.professionals.exists({
-        where: { organizationId, id: professionalId, userId },
-      }),
-      this.managers.exists({
+      (manager?.getRepository(BarberProfessional) ?? this.professionals).exists(
+        {
+          where: { organizationId, id: professionalId, userId },
+        },
+      ),
+      (
+        manager?.getRepository(BarberProfessionalManager) ?? this.managers
+      ).exists({
         where: { organizationId, professionalId, userId },
       }),
     ]);
@@ -1078,6 +1090,7 @@ export class BarberSchedulingService {
       professionalId?: string;
       clientId?: string;
       status?: string;
+      financialStatus?: string;
     },
   ) {
     if (query.from && query.to && new Date(query.from) >= new Date(query.to)) {
@@ -1134,9 +1147,21 @@ export class BarberSchedulingService {
         throw new BadRequestException('Appointment status is invalid.');
       qb.andWhere('appointment.status = :status', { status: query.status });
     }
-    const rows = await qb.orderBy('appointment.starts_at', 'ASC').getMany();
+    const financialStatus = `(SELECT CASE
+      WHEN t.gross > 0 AND t.gross = t.refunded THEN 'REFUNDED'
+      WHEN coalesce(t.due,appointment.price_cents_snapshot) = t.gross-t.refunded THEN 'PAID'
+      WHEN t.gross > t.refunded THEN 'PARTIALLY_PAID'
+      ELSE 'PENDING' END FROM (${financialAggregate}) t)`;
+    qb.addSelect(financialStatus, 'financial_status');
+    if (query.financialStatus)
+      qb.andWhere(`${financialStatus} = :financialStatus`, {
+        financialStatus: query.financialStatus,
+      });
+    const { entities: rows, raw } = await qb
+      .orderBy('appointment.starts_at', 'ASC')
+      .getRawAndEntities<{ financial_status: string }>();
     return Promise.all(
-      rows.map(async (item) => {
+      rows.map(async (item, index) => {
         const canManage =
           this.admin(membership) ||
           (membership.permissions.includes('barber:write') &&
@@ -1146,7 +1171,10 @@ export class BarberSchedulingService {
                 item.professionalId,
                 userId,
               ))));
-        return Object.assign(item, { canManage });
+        return Object.assign(item, {
+          canManage,
+          financialStatus: raw[index].financial_status,
+        });
       }),
     );
   }
@@ -1164,11 +1192,24 @@ export class BarberSchedulingService {
     id: string,
     userId: string,
     membership: OrganizationMembership,
+    manager?: EntityManager,
+    lock = false,
   ) {
-    const item = await this.findAppointment(organizationId, id);
+    const item = manager
+      ? await manager.getRepository(BarberAppointment).findOne({
+          where: { organizationId, id },
+          ...(lock ? { lock: { mode: 'pessimistic_write' as const } } : {}),
+        })
+      : await this.findAppointment(organizationId, id);
     if (
-      !this.admin(membership) &&
-      !(await this.isResponsible(organizationId, item.professionalId, userId))
+      !item ||
+      (!this.admin(membership) &&
+        !(await this.isResponsible(
+          organizationId,
+          item.professionalId,
+          userId,
+          manager,
+        )))
     ) {
       throw new NotFoundException('Appointment not found.');
     }
@@ -1255,6 +1296,8 @@ export class BarberSchedulingService {
         id,
       );
       item.status = latest.status;
+      if (item.serviceId === latest.serviceId)
+        item.priceCentsSnapshot = latest.priceCentsSnapshot;
       const rescheduled =
         item.startsAt.getTime() !== latest.startsAt.getTime() ||
         item.professionalId !== latest.professionalId;

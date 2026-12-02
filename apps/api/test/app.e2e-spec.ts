@@ -1,4 +1,5 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { CreateBarberPayments1764500000000 } from '../src/database/migrations/1764500000000-CreateBarberPayments.js';
 import { CreateBarberNotificationSettings1764000000000 } from '../src/database/migrations/1764000000000-CreateBarberNotificationSettings.js';
 import { CreateBarberNotificationQueue1764100000000 } from '../src/database/migrations/1764100000000-CreateBarberNotificationQueue.js';
 import { CreateBarberNotificationTemplates1764200000000 } from '../src/database/migrations/1764200000000-CreateBarberNotificationTemplates.js';
@@ -86,6 +87,18 @@ describe('Authentication and authorization (e2e)', () => {
     );
     await app.init();
     dataSource = app.get(DataSource);
+    expect(dataSource.options).toMatchObject({
+      type: 'postgres',
+      host: '127.0.0.1',
+      port: 5433,
+      database: 'saas_auth_test',
+      username: 'saas_test',
+    });
+    expect(
+      await dataSource.query(
+        'SELECT current_database() AS db,current_user AS usr',
+      ),
+    ).toEqual([{ db: 'saas_auth_test', usr: 'saas_test' }]);
     await dataSource.runMigrations();
   });
 
@@ -146,6 +159,218 @@ describe('Authentication and authorization (e2e)', () => {
       .expect(201);
     return agent;
   }
+
+  it('records tenant-scoped payments and refunds with concurrency and immutable history', async () => {
+    const owner = await createVerifiedUser('sprint8-owner@example.test');
+    const other = await createVerifiedUser('sprint8-member@example.test');
+    const ownerProfile = (await owner.get('/auth/me').expect(200)).body;
+    const user = (await other.get('/auth/me').expect(200)).body.id as string;
+    const org = ownerProfile.memberships[0].organizationId as string;
+    const slug = ownerProfile.memberships[0].organizationSlug as string;
+    const root = `/organizations/${slug}/barber`;
+    const modulePath = `/organizations/${slug}/modules`;
+    await withCsrf(owner.patch(modulePath))
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    const professional = (
+      await withCsrf(owner.post(root + '/professionals'))
+        .send({ displayName: 'Profissional S8' })
+        .expect(201)
+    ).body.id as string;
+    const service = (
+      await withCsrf(owner.post(root + '/services'))
+        .send({ name: 'Corte S8', priceCents: 3000, durationMinutes: 30 })
+        .expect(201)
+    ).body.id as string;
+    const [appointment, free] = await dataSource.query<{ id: string }[]>(
+      `WITH fixtures AS (
+      INSERT INTO barber_appointments (organization_id,created_by_user_id,professional_id,service_id,starts_at,ends_at,service_name_snapshot,price_cents_snapshot,duration_minutes_snapshot,professional_name_snapshot,client_name_snapshot,client_phone_snapshot)
+      SELECT $1,$2,$3,$4,now()+make_interval(hours=>n),now()+make_interval(hours=>n,mins=>30),'Corte S8',price,30,'Profissional S8','Cliente S8','+351910000001'
+      FROM (VALUES (1,3000),(2,0)) AS seed(n,price)
+      RETURNING id,price_cents_snapshot
+    ) SELECT id FROM fixtures ORDER BY price_cents_snapshot DESC`,
+      [org, ownerProfile.id as string, professional, service],
+    );
+    const path = `${root}/appointments/${appointment.id}/payments`;
+    const methods = (await owner.get(root + '/payment-methods').expect(200))
+      .body as { id: string; code: string }[];
+    const cash = methods.find((m) => m.code === 'CASH')!.id;
+    const card = methods.find((m) => m.code === 'CARD')!.id;
+    const custom = (
+      await withCsrf(owner.post(root + '/payment-methods'))
+        .send({ name: 'Vale S8' })
+        .expect(201)
+    ).body.id as string;
+    await withCsrf(owner.post(root + '/payment-methods'))
+      .send({ name: 'vale s8' })
+      .expect(409);
+    const payment = (amountCents: number, methodId = cash) => ({
+      amountCents,
+      methodId,
+      idempotencyKey: randomUUID(),
+      effectiveAt: new Date().toISOString(),
+    });
+    const refund = (amountCents: number) => ({
+      amountCents,
+      reason: 'Correção administrativa',
+      idempotencyKey: randomUUID(),
+      effectiveAt: new Date().toISOString(),
+    });
+
+    await other.get(path).expect(404);
+    await owner.post(path).send(payment(1000)).expect(403);
+    await withCsrf(owner.post(path)).send(payment(0)).expect(400);
+    await withCsrf(owner.post(path)).send(payment(3001)).expect(409);
+    await owner
+      .get(`${root}/appointments/${free.id}/payments`)
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body).toMatchObject({
+          status: 'PAID',
+          dueCents: 0,
+          grossCents: 0,
+          rows: [],
+        });
+      });
+    const first = payment(1000, custom);
+    const created = (await withCsrf(owner.post(path)).send(first).expect(201))
+      .body.id as string;
+    await withCsrf(owner.post(path)).send(first).expect(201, { id: created });
+    await withCsrf(owner.post(path))
+      .send({ ...first, amountCents: 999 })
+      .expect(409);
+    await withCsrf(owner.patch(root + '/payment-methods/' + custom))
+      .send({ name: 'Vale novo S8', active: false })
+      .expect(200);
+    await withCsrf(owner.post(path)).send(payment(100, custom)).expect(400);
+    const split = await Promise.all(
+      [card, cash].map((methodId) =>
+        withCsrf(owner.post(path)).send(payment(1500, methodId)),
+      ),
+    );
+    expect(split.map((r) => r.status).sort((a, b) => a - b)).toEqual([
+      201, 409,
+    ]);
+
+    const repository = dataSource.getRepository(OrganizationMembership);
+    const membership = await repository.save(
+      repository.create({
+        userId: user,
+        organizationId: org,
+        role: 'member',
+        permissions: ['barber:read'],
+      }),
+    );
+    await other.get(path).expect(404);
+    await withCsrf(other.post(path)).send(payment(500, card)).expect(403);
+    await dataSource.query(
+      'UPDATE barber_professionals SET user_id=$1 WHERE organization_id=$2 AND id=$3',
+      [user, org, professional],
+    );
+    await other.get(path).expect(200);
+    await withCsrf(other.post(path)).send(payment(500, card)).expect(403);
+    await repository.update(membership.id, {
+      permissions: ['barber:read', 'barber:write'],
+    });
+    await withCsrf(other.post(path)).send(payment(250, card)).expect(201);
+    await withCsrf(other.post(root + '/payment-methods'))
+      .send({ name: 'Member' })
+      .expect(403);
+    const refundPath = path + '/' + created + '/refunds';
+    await withCsrf(other.post(refundPath)).send(refund(50)).expect(403);
+    expect(
+      (await other.get(root + '/payment-methods').expect(200)).body,
+    ).not.toContainEqual(expect.objectContaining({ id: custom }));
+
+    await repository.update(membership.id, { role: 'admin' });
+    await withCsrf(other.post(path)).send(payment(250, card)).expect(201);
+    await withCsrf(other.post(refundPath)).send(refund(1001)).expect(409);
+    const refunds = await Promise.all(
+      [600, 600].map((amount) =>
+        withCsrf(other.post(refundPath)).send(refund(amount)),
+      ),
+    );
+    expect(refunds.map((r) => r.status).sort((a, b) => a - b)).toEqual([
+      201, 409,
+    ]);
+    await dataSource.query(
+      'UPDATE barber_services SET price_cents=9000 WHERE organization_id=$1 AND id=$2',
+      [org, service],
+    );
+    const history = (await owner.get(path).expect(200)).body;
+    expect(history).toMatchObject({
+      dueCents: 3000,
+      grossCents: 3000,
+      refundedCents: 600,
+      netCents: 2400,
+      balanceCents: 600,
+      status: 'PARTIALLY_PAID',
+    });
+    expect(history.rows).toContainEqual(
+      expect.objectContaining({
+        id: created,
+        methodName: 'Vale S8',
+        refundableCents: 400,
+      }),
+    );
+    expect(history.rows).toContainEqual(
+      expect.objectContaining({
+        originalId: created,
+        methodName: 'Vale S8',
+        kind: 'REFUND',
+      }),
+    );
+    expect(
+      (
+        await owner
+          .get(root + '/appointments?financialStatus=PARTIALLY_PAID')
+          .expect(200)
+      ).body,
+    ).toHaveLength(1);
+    await withCsrf(owner.patch(`${root}/appointments/${appointment.id}/status`))
+      .send({ status: 'CANCELLED' })
+      .expect(200);
+    await withCsrf(other.post(path)).send(payment(10)).expect(409);
+    await withCsrf(other.post(refundPath)).send(refund(400)).expect(201);
+    const remaining = (await owner.get(path).expect(200)).body.rows as {
+      id: string;
+      refundableCents: number;
+    }[];
+    for (const row of remaining.filter((row) => row.refundableCents))
+      await withCsrf(other.post(path + '/' + row.id + '/refunds'))
+        .send(refund(row.refundableCents))
+        .expect(201);
+    await owner
+      .get(path)
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({
+          status: 'REFUNDED',
+          netCents: 0,
+          balanceCents: 3000,
+        }),
+      );
+    await withCsrf(owner.patch(modulePath))
+      .send({ key: 'barber', enabled: false })
+      .expect(200);
+    await owner.get(path).expect(403);
+  });
+
+  it('rolls back and reapplies the empty Barber payments migration transactionally', async () => {
+    const migration = new CreateBarberPayments1764500000000();
+    const runner = dataSource.createQueryRunner();
+    await runner.startTransaction();
+    try {
+      await migration.down(runner);
+      expect(await runner.hasTable('barber_payment_movements')).toBe(false);
+      await migration.up(runner);
+      expect(await runner.hasTable('barber_payment_movements')).toBe(true);
+      expect(await runner.hasTable('barber_payment_methods')).toBe(true);
+    } finally {
+      await runner.rollbackTransaction();
+      await runner.release();
+    }
+  });
 
   it('isolates Barber notification settings and renders editable templates safely', async () => {
     const owner = await createVerifiedUser('sprint7-owner@example.test');

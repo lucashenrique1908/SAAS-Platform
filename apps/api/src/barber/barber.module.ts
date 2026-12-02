@@ -33,6 +33,12 @@ import { BarberController } from './barber.controller.js';
 import { BarberCustomerController } from './barber-customer.controller.js';
 import { BarberServiceLayer } from './barber.service.js';
 import { BarberSchedulingService } from './barber-scheduling.service.js';
+import { BarberPaymentsController } from './barber-payments.controller.js';
+import { BarberPaymentsService } from './barber-payments.service.js';
+import {
+  BarberPaymentMethod,
+  BarberPaymentMovement,
+} from './barber-payment.entity.js';
 
 @Module({
   imports: [
@@ -51,10 +57,13 @@ import { BarberSchedulingService } from './barber-scheduling.service.js';
       BarberWorkingHours,
       BarberAvailabilityException,
       BarberAppointment,
+      BarberPaymentMethod,
+      BarberPaymentMovement,
     ]),
   ],
   controllers: [
     BarberController,
+    BarberPaymentsController,
     BarberCustomerController,
     BarberNotificationSettingsController,
     BarberNotificationManagementController,
@@ -65,6 +74,7 @@ import { BarberSchedulingService } from './barber-scheduling.service.js';
     BarberAccessGuard,
     BarberServiceLayer,
     BarberSchedulingService,
+    BarberPaymentsService,
     BarberNotificationSettingsService,
     BarberNotificationEventsService,
     BarberNotificationTemplatesService,
