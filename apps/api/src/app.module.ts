@@ -17,6 +17,7 @@ import { SessionAuthGuard } from './auth/guards/session-auth.guard.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { OrganizationsModule } from './organizations/organizations.module.js';
+import { FinanceModule } from './finance/finance.module.js';
 import { DevelopersModule } from './developers/developers.module.js';
 import { BarberModule } from './barber/barber.module.js';
 import {
@@ -66,6 +67,7 @@ import {
     OrganizationsModule,
     DevelopersModule,
     BarberModule,
+    FinanceModule,
   ],
   controllers: [AppController],
   providers: [

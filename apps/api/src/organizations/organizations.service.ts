@@ -8,7 +8,13 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, IsNull, MoreThan, Repository } from 'typeorm';
+import {
+  DataSource,
+  IsNull,
+  MoreThan,
+  QueryFailedError,
+  Repository,
+} from 'typeorm';
 import { hashOpaqueToken } from '../auth/auth-token.utils.js';
 import { TransactionalEmailService } from '../auth/transactional-email.service.js';
 import { AuthSession } from '../sessions/auth-session.entity.js';
@@ -326,7 +332,26 @@ export class OrganizationsService {
         throw new BadRequestException(
           'Type the organization name to confirm permanent deletion.',
         );
-      await manager.getRepository(Organization).delete({ id: organization.id });
+      try {
+        await manager
+          .getRepository(Organization)
+          .delete({ id: organization.id });
+      } catch (error) {
+        if (
+          error instanceof QueryFailedError &&
+          [
+            'fk_finance_entries_retained_organization',
+            'fk_barber_movements_retained_organization',
+          ].includes(
+            (error.driverError as { constraint?: string }).constraint ?? '',
+          )
+        ) {
+          throw new ConflictException(
+            'Organizations with retained payment history cannot be permanently deleted.',
+          );
+        }
+        throw error;
+      }
     });
     return { success: true };
   }
