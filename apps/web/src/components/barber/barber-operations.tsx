@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatMoney, formatDuration } from "@/lib/value-format";
+import { AppointmentPayments, financialLabels } from "./barber-payments";
 import {
   appointmentStatusPresentation,
   shiftCalendarDate,
@@ -99,6 +100,10 @@ export function BarberOperations({
   const [selectedProfessional, setSelectedProfessional] = useState("");
   const [selectedClient, setSelectedClient] = useState("");
   const [selectedStatus, setSelectedStatus] = useState("");
+  const [selectedFinancialStatus, setSelectedFinancialStatus] = useState("");
+  const [paymentAppointment, setPaymentAppointment] = useState<Row | null>(
+    null,
+  );
   const [serviceId, setServiceId] = useState("");
   const [appointmentClientId, setAppointmentClientId] = useState("");
   const [appointmentProfessionalId, setAppointmentProfessionalId] =
@@ -124,6 +129,7 @@ export function BarberOperations({
   const [message, setMessage] = useState("");
   const refreshSequence = useRef(0);
   const savingAppointment = useRef(false);
+  const financialFilter = useRef<HTMLSelectElement>(null);
   const invalidateRefresh = useCallback(() => {
     refreshSequence.current++;
   }, []);
@@ -180,7 +186,7 @@ export function BarberOperations({
           request("services"),
           request("clients"),
           request(
-            `appointments?date=${encodeURIComponent(selectedDate)}${selectedProfessional ? `&professionalId=${encodeURIComponent(selectedProfessional)}` : ""}${selectedClient ? `&clientId=${encodeURIComponent(selectedClient)}` : ""}${selectedStatus ? `&status=${encodeURIComponent(selectedStatus)}` : ""}`,
+            `appointments?date=${encodeURIComponent(selectedDate)}${selectedProfessional ? `&professionalId=${encodeURIComponent(selectedProfessional)}` : ""}${selectedClient ? `&clientId=${encodeURIComponent(selectedClient)}` : ""}${selectedStatus ? `&status=${encodeURIComponent(selectedStatus)}` : ""}${selectedFinancialStatus ? `&financialStatus=${encodeURIComponent(selectedFinancialStatus)}` : ""}`,
           ),
           request("availability-exceptions"),
         ]);
@@ -199,7 +205,14 @@ export function BarberOperations({
     } finally {
       if (sequence === refreshSequence.current) setLoading(false);
     }
-  }, [date, request, selectedClient, selectedProfessional, selectedStatus]);
+  }, [
+    date,
+    request,
+    selectedClient,
+    selectedProfessional,
+    selectedStatus,
+    selectedFinancialStatus,
+  ]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void refresh(), 0);
@@ -458,6 +471,25 @@ export function BarberOperations({
 
   return (
     <div className="space-y-6">
+      {paymentAppointment && (
+        <AppointmentPayments
+          key={paymentAppointment.id}
+          slug={slug}
+          id={String(paymentAppointment.id)}
+          canWrite={canWrite && paymentAppointment.canManage === true}
+          canRefund={canAdmin}
+          onChanged={() => void refresh()}
+          onClose={() => {
+            const trigger = "barber-payment-" + paymentAppointment.id;
+            setPaymentAppointment(null);
+            requestAnimationFrame(() =>
+              (
+                document.getElementById(trigger) ?? financialFilter.current
+              )?.focus(),
+            );
+          }}
+        />
+      )}
       {error && (
         <p
           role="alert"
@@ -598,6 +630,22 @@ export function BarberOperations({
                         </option>
                       ))}
                     </select>
+                    <select
+                      aria-label="Filtrar por estado financeiro"
+                      ref={financialFilter}
+                      className={inputClass}
+                      value={selectedFinancialStatus}
+                      onChange={(event) =>
+                        setSelectedFinancialStatus(event.target.value)
+                      }
+                    >
+                      <option value="">Todos os estados financeiros</option>
+                      {Object.entries(financialLabels).map(([key, label]) => (
+                        <option key={key} value={key}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
                 {appointments.length ? (
@@ -630,6 +678,12 @@ export function BarberOperations({
                                 fallbackLabel={statusLabel[String(item.status)]}
                               />
                             </p>
+                            <p className="text-sm">
+                              Pagamento ·{" "}
+                              {financialLabels[
+                                item.financialStatus as keyof typeof financialLabels
+                              ] ?? "Por consultar"}
+                            </p>
                             {item.notes && (
                               <p className="mt-1 text-sm">
                                 {String(item.notes)}
@@ -637,6 +691,14 @@ export function BarberOperations({
                             )}
                           </div>
                           <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              id={"barber-payment-" + item.id}
+                              className={inputClass}
+                              onClick={() => setPaymentAppointment(item)}
+                            >
+                              Pagamentos
+                            </button>
                             {canWrite &&
                               item.canManage === true &&
                               ["PENDING", "CONFIRMED"].includes(

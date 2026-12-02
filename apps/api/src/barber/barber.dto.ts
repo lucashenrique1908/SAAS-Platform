@@ -16,6 +16,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import { FINANCIAL_STATUSES } from './barber-payment-totals.js';
 import { Type } from 'class-transformer';
 
 export class BusinessProfileDto {
@@ -98,6 +99,7 @@ export class AvailabilityExceptionQueryDto {
 }
 
 export class AppointmentQueryDto {
+  @IsOptional() @IsIn(FINANCIAL_STATUSES) financialStatus?: string;
   @IsOptional() @IsDateString({ strict: true }) from?: string;
   @IsOptional() @IsDateString({ strict: true }) to?: string;
   @IsOptional() @IsDateString({ strict: true }) date?: string;

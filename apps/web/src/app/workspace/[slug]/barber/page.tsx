@@ -1,5 +1,6 @@
 "use client";
 import { BarberNotifications } from "@/components/barber/barber-notifications";
+import { BarberPaymentMethods } from "@/components/barber/barber-payments";
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -286,6 +287,7 @@ export default function BarberWorkspacePage() {
             canAdmin={canAdmin}
             editableProfessionalIds={editableProfessionalIds}
           />
+          {canAdmin && <BarberPaymentMethods slug={slug} />}
           <BarberNotifications
             slug={slug}
             administrator={canAdmin}

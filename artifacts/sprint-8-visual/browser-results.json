@@ -1,0 +1,67 @@
+[
+  {
+    "geometry": {
+      "viewport": 375,
+      "client": 327,
+      "scroll": 327,
+      "document": 360
+    },
+    "axe": {
+      "passes": 21,
+      "incomplete": [],
+      "violations": []
+    }
+  },
+  {
+    "geometry": {
+      "viewport": 390,
+      "client": 342,
+      "scroll": 342,
+      "document": 375
+    },
+    "axe": {
+      "passes": 21,
+      "incomplete": [],
+      "violations": []
+    }
+  },
+  {
+    "geometry": {
+      "viewport": 768,
+      "client": 720,
+      "scroll": 720,
+      "document": 753
+    },
+    "axe": {
+      "passes": 21,
+      "incomplete": [],
+      "violations": []
+    }
+  },
+  {
+    "geometry": {
+      "viewport": 1024,
+      "client": 751,
+      "scroll": 751,
+      "document": 1009
+    },
+    "axe": {
+      "passes": 21,
+      "incomplete": [],
+      "violations": []
+    }
+  },
+  {
+    "geometry": {
+      "viewport": 1440,
+      "client": 751,
+      "scroll": 751,
+      "document": 1425
+    },
+    "axe": {
+      "passes": 21,
+      "incomplete": [],
+      "violations": []
+    }
+  }
+]
