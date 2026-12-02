@@ -1,0 +1,137 @@
+[
+  {
+    "role": "owner",
+    "width": 375,
+    "apiStatus": 200,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "owner",
+    "width": 390,
+    "apiStatus": 200,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "owner",
+    "width": 768,
+    "apiStatus": 200,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "owner",
+    "width": 1024,
+    "apiStatus": 200,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "owner",
+    "width": 1440,
+    "apiStatus": 200,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "admin",
+    "width": 375,
+    "apiStatus": 200,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "admin",
+    "width": 390,
+    "apiStatus": 200,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "admin",
+    "width": 768,
+    "apiStatus": 200,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "admin",
+    "width": 1024,
+    "apiStatus": 200,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "admin",
+    "width": 1440,
+    "apiStatus": 200,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "member",
+    "width": 375,
+    "apiStatus": 403,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "member",
+    "width": 390,
+    "apiStatus": 403,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "member",
+    "width": 768,
+    "apiStatus": 403,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "member",
+    "width": 1024,
+    "apiStatus": 403,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  },
+  {
+    "role": "member",
+    "width": 1440,
+    "apiStatus": 403,
+    "login": "api",
+    "overflow": false,
+    "keyboardFocus": true,
+    "violations": []
+  }
+]

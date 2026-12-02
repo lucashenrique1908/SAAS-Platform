@@ -411,6 +411,20 @@ describe('Authentication and authorization (e2e)', () => {
       }),
     );
     await repository.update(membership.id, { role: 'member' });
+    const analytics = await owner
+      .get(`/organizations/${slug}/reports?period=year`)
+      .expect(200);
+    expect(analytics.body.current.operations).toEqual(
+      expect.objectContaining({
+        counts: expect.objectContaining({
+          created: 2,
+          cancelled: 1,
+          pending: 1,
+        }),
+        services: expect.any(Array),
+      }),
+    );
+    await other.get(`/organizations/${slug}/reports?period=year`).expect(403);
     await other.get(finance + period).expect(403);
     await other.get(finance + '/export' + period).expect(403);
     await withCsrf(owner.delete(`/organizations/${slug}`))
@@ -477,6 +491,26 @@ describe('Authentication and authorization (e2e)', () => {
       }),
     );
     expect(segment.body.rows).toHaveLength(1);
+    const reports = `/organizations/${ownerSlug}/reports`;
+    const reportSummary = await owner
+      .get(reports + period + '&module=developer')
+      .expect(200);
+    expect(reportSummary.body.current).toMatchObject({
+      window: { start: '2026-03-29', end: '2026-03-29' },
+      operations: null,
+    });
+    expect(reportSummary.body.current.financial).toContainEqual(
+      expect.objectContaining({
+        dimension: 'TOTAL',
+        received: '15000',
+        incoming: '0',
+      }),
+    );
+    expect(reportSummary.body.previous.window).toEqual({
+      start: '2026-03-28',
+      end: '2026-03-28',
+    });
+    await outsider.get(reports + period).expect(404);
     await outsider.get(root + period).expect(404);
     await outsider.get(root + '/export' + period).expect(404);
     const entry = {
