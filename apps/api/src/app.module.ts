@@ -17,11 +17,17 @@ import { SessionAuthGuard } from './auth/guards/session-auth.guard.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { OrganizationsModule } from './organizations/organizations.module.js';
+import { SchedulingModule } from './scheduling/scheduling.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
+import { ContactsModule } from './contacts/contacts.module.js';
 import { FinanceModule } from './finance/finance.module.js';
 import { ReportingModule } from './reporting/reporting.module.js';
 import { PublicBookingModule } from './public-booking/public-booking.module.js';
 import { DevelopersModule } from './developers/developers.module.js';
 import { BarberModule } from './barber/barber.module.js';
+import { BarberBookingSource } from './barber/barber-booking-source.js';
+import { BarberReportingSource } from './barber/barber-reporting-source.js';
+import { DeveloperReportingSource } from './developers/developer-reporting-source.js';
 import {
   shouldLoadLocalEnvFile,
   validatePostgresEnvironment,
@@ -70,8 +76,11 @@ import {
     DevelopersModule,
     BarberModule,
     FinanceModule,
-    ReportingModule,
-    PublicBookingModule,
+    ContactsModule,
+    NotificationsModule,
+    SchedulingModule,
+    ReportingModule.register([BarberReportingSource, DeveloperReportingSource]),
+    PublicBookingModule.register([BarberBookingSource], [BarberModule]),
   ],
   controllers: [AppController],
   providers: [

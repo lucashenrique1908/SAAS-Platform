@@ -57,6 +57,7 @@ export class SetMemberPermissionsDto {
       'hairdresser:write',
       'dentist:read',
       'dentist:write',
+      'contacts:read',
     ],
     { each: true },
   )

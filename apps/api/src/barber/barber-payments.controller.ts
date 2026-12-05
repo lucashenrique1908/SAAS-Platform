@@ -1,4 +1,8 @@
 import {
+  WorkspaceCapability,
+  WorkspaceCapabilityGuard,
+} from '../organizations/workspace-capability.guard.js';
+import {
   Body,
   Controller,
   Get,
@@ -27,7 +31,8 @@ import {
 } from './barber-payments.dto.js';
 
 @Controller('organizations/:slug/barber')
-@UseGuards(OrganizationAccessGuard, BarberAccessGuard)
+@UseGuards(OrganizationAccessGuard, BarberAccessGuard, WorkspaceCapabilityGuard)
+@WorkspaceCapability('finance')
 export class BarberPaymentsController {
   constructor(private readonly payments: BarberPaymentsService) {}
 

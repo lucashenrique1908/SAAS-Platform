@@ -479,6 +479,7 @@ function MemberRow({
       </div>
       {!isSelf && canManageTarget && (
         <MemberPermissionEditor
+          canManageSharedContacts={currentRole === "owner"}
           member={member}
           busy={busy}
           onSave={(permissions) =>
@@ -498,10 +499,12 @@ function MemberRow({
 }
 
 function MemberPermissionEditor({
+  canManageSharedContacts,
   member,
   busy,
   onSave,
 }: {
+  canManageSharedContacts: boolean;
   member: Member;
   busy: boolean;
   onSave: (permissions: string[]) => Promise<void>;
@@ -548,6 +551,16 @@ function MemberPermissionEditor({
             })}
           </fieldset>
         ))}
+        {canManageSharedContacts && (
+          <label className="flex items-center gap-2 text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={permissions.includes("contacts:read")}
+              onChange={() => toggle("contacts:read")}
+            />
+            Consultar contactos compartilhados
+          </label>
+        )}
         <button
           className="w-fit rounded-md border px-3 py-2 text-xs disabled:opacity-50"
           disabled={busy}

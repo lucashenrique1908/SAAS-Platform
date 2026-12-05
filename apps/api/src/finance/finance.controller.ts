@@ -1,4 +1,8 @@
 import {
+  WorkspaceCapability,
+  WorkspaceCapabilityGuard,
+} from '../organizations/workspace-capability.guard.js';
+import {
   Body,
   Controller,
   Get,
@@ -22,7 +26,8 @@ import {
 import { FinanceService } from './finance.service.js';
 
 @Controller('organizations/:slug/finance')
-@UseGuards(OrganizationAccessGuard)
+@UseGuards(OrganizationAccessGuard, WorkspaceCapabilityGuard)
+@WorkspaceCapability('finance')
 @RequireOrganizationRoles('owner', 'admin')
 export class FinanceController {
   constructor(private readonly finance: FinanceService) {}

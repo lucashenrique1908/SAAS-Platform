@@ -10,10 +10,12 @@ import {
   applyBarberProviderEvent,
   lockBarberProviderEvent,
 } from './barber-webhook-inbox.js';
+import { BarberEmailProvider } from './barber-email-provider.js';
 import {
-  BarberEmailProvider,
-  type BarberDelivery,
-} from './barber-email-provider.js';
+  claimNotificationJobs,
+  finishNotificationJob,
+} from '../notifications/notification-queue.js';
+import { attemptDelivery } from '../notifications/notification-delivery.js';
 import { BarberNotificationTemplatesService } from './barber-notification-templates.service.js';
 
 interface Job {
@@ -84,25 +86,15 @@ export class BarberNotificationWorker implements OnModuleInit, OnModuleDestroy {
 
   async processBatch() {
     await this.scheduleDailySummaries();
-    const jobs = await this.data.query<Job[]>(`
-      WITH candidates AS (
-        SELECT id FROM barber_notifications
-        WHERE attempts < 4 AND (
-          (status = 'QUEUED' AND due_at <= now()) OR
-          (status = 'PROCESSING' AND lease_until < now())
-        )
-        ORDER BY due_at,id LIMIT 10 FOR UPDATE SKIP LOCKED
-      ), claimed AS (
-        UPDATE barber_notifications n SET status = 'PROCESSING',
-          lease_token = gen_random_uuid(), lease_until = now() + interval '10 minutes',
-          updated_at = now()
-        FROM candidates WHERE n.id = candidates.id RETURNING n.*
-      )
-      SELECT id, organization_id AS "organizationId", appointment_id AS "appointmentId",
+    const jobs = await claimNotificationJobs<Job>(
+      this.data,
+      'barber_notifications',
+      `id, organization_id AS "organizationId", appointment_id AS "appointmentId",
         client_id AS "clientId", professional_id AS "professionalId",
         event_type AS "eventType", event_key AS "eventKey", appointment_start AS "appointmentStart",
-        previous_start AS "previousStart", lease_token AS "leaseToken", attempts FROM claimed
-    `);
+        previous_start AS "previousStart", lease_token AS "leaseToken", attempts`,
+      RETRY_SECONDS.length + 1,
+    );
     for (const job of jobs) await this.process(job);
     await this.purgeExpired();
   }
@@ -264,24 +256,19 @@ export class BarberNotificationWorker implements OnModuleInit, OnModuleDestroy {
       );
       if (!active.length) return;
     }
-    let result: BarberDelivery;
-    try {
-      result = await this.provider.send(
-        { to: context.email, ...email },
-        `barber-${job.id}`,
-      );
-    } catch {
-      result = { reason: 'PROVIDER_UNAVAILABLE', retryable: true };
-    }
-    if ('providerId' in result)
-      return this.complete(job, 'SENT', null, result.providerId);
-    const delay = result.retryable ? RETRY_SECONDS[job.attempts] : undefined;
+    const result = await attemptDelivery(
+      this.provider,
+      { to: context.email, ...email },
+      'barber-' + job.id,
+      job.attempts,
+      RETRY_SECONDS,
+    );
     return this.complete(
       job,
-      delay ? 'QUEUED' : 'FAILED',
+      result.status,
       result.reason,
-      null,
-      delay ? Math.max(delay, result.retryAfterSeconds ?? 0) : undefined,
+      result.providerId,
+      result.delay,
     );
   }
 
@@ -292,20 +279,21 @@ export class BarberNotificationWorker implements OnModuleInit, OnModuleDestroy {
     providerId: string | null = null,
     delay = 0,
   ) {
-    const persist = async (manager: Pick<EntityManager, 'query'>) =>
-      manager.query(
-        `
-      WITH finished AS (
-        UPDATE barber_notifications SET status = $3, reason = $4, provider_id = $5,
-          due_at = CASE WHEN $3 = 'QUEUED' THEN now() + make_interval(secs => $6) ELSE due_at END,
-          lease_token = NULL, lease_until = NULL, updated_at = now(), attempts = attempts + 1
-        WHERE id = $1 AND lease_token = $2 AND status = 'PROCESSING'
-        RETURNING id, attempts
-      )
-      INSERT INTO barber_notification_attempts (notification_id,attempt,result)
-      SELECT id,attempts,coalesce($4,$3) FROM finished WHERE $3 NOT IN ('SKIPPED','CANCELLED')
-    `,
-        [job.id, job.leaseToken, status, reason, providerId, delay],
+    const persist = (manager: Pick<EntityManager, 'query'>) =>
+      finishNotificationJob(
+        manager,
+        {
+          queue: 'barber_notifications',
+          attempts: 'barber_notification_attempts',
+        },
+        {
+          id: job.id,
+          leaseToken: job.leaseToken,
+          status,
+          reason,
+          providerId,
+          delay,
+        },
       );
     if (!providerId) {
       await persist(this.data);

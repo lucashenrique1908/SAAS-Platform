@@ -2,17 +2,21 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
-import { BarberAppointment, BarberClient } from '../barber/barber.entities.js';
-import { BarberNotificationEventsService } from '../barber/barber-notification-events.service.js';
-import { BarberSchedulingService } from '../barber/barber-scheduling.service.js';
+
+import { instantToLocalDateTime } from '../scheduling/schedule-time.js';
+import { capabilityMode } from '../organizations/workspace-capabilities.js';
 import {
-  appointmentDateTimeToInstant,
-  instantToLocalDateTime,
-} from '../barber/barber-time.utils.js';
+  BOOKING_SOURCES,
+  type BookingAppointment,
+  type BookingSource,
+  type Context,
+  type PublishedContext,
+} from './booking-source.js';
 import type {
   PublicBookingCombinationDto,
   PublicBookingContactDto,
@@ -29,20 +33,6 @@ import { PublicBookingIdentityService } from './public-booking-identity.service.
 import { suggestBookingCombinations } from './booking-combinations.js';
 
 type Page = PublicBookingSettingsDto;
-type Context = {
-  organizationId: string;
-  organizationName: string;
-  timezone: string;
-  module: string;
-};
-type PublishedContext = Context & { page: Page };
-type Service = {
-  id: string;
-  name: string;
-  priceCents: number;
-  durationMinutes: number;
-};
-type Professional = { id: string; name: string };
 type Booking = {
   id: string;
   appointmentId: string;
@@ -103,134 +93,17 @@ export function normalizeBookingPhone(text: string) {
 }
 
 @Injectable()
-export class BarberBookingSource {
-  constructor(
-    private readonly scheduling: BarberSchedulingService,
-    private readonly notifications: BarberNotificationEventsService,
-  ) {}
-
-  async catalog(manager: EntityManager, organization: string) {
-    const services = await manager.query<Service[]>(
-      `
-      SELECT id,name,price_cents AS "priceCents",duration_minutes AS "durationMinutes"
-      FROM barber_services WHERE organization_id=$1 AND is_active ORDER BY name,id
-    `,
-      [organization],
-    );
-    const professionals = await manager.query<Professional[]>(
-      `
-      SELECT id,display_name AS name FROM barber_professionals
-      WHERE organization_id=$1 AND is_active ORDER BY display_name,id
-    `,
-      [organization],
-    );
-    const associations = await manager.query<
-      { serviceId: string; professionalId: string }[]
-    >(
-      `
-      SELECT p.service_id AS "serviceId",p.professional_id AS "professionalId"
-      FROM barber_professional_services p JOIN barber_services s
-      ON s.id=p.service_id AND s.organization_id=p.organization_id AND s.is_active
-      JOIN barber_professionals a ON a.id=p.professional_id AND a.organization_id=p.organization_id AND a.is_active
-      WHERE p.organization_id=$1
-    `,
-      [organization],
-    );
-    return { services, professionals, associations };
-  }
-
-  availability(
-    context: PublishedContext,
-    input: Omit<PublicBookingSlotDto, 'professionalId'> & {
-      professionalId?: string;
-      excludingIds?: readonly string[];
-    },
-    manager?: EntityManager,
-  ) {
-    return this.scheduling.availableForResources(
-      context.organizationId,
-      context.page.professionalIds,
-      input,
-      manager,
-    );
-  }
-
-  lock(manager: EntityManager, organization: string) {
-    return this.scheduling.lockOrganizationSchedule(manager, organization);
-  }
-
-  async write(
-    manager: EntityManager,
-    context: PublishedContext,
-    input: PublicBookingTimeDto,
-    clientId: string,
-    previous?: BarberAppointment,
-    holdUntil?: Date,
-    movingIds: readonly string[] = [],
-  ) {
-    const item = await this.scheduling.buildAppointment(
-      manager,
-      context.organizationId,
-      null,
-      {
-        serviceId: input.serviceId,
-        professionalId: input.professionalId,
-        date: input.date,
-        startTime: input.startTime,
-        clientId,
-      },
-      previous?.id,
-      movingIds,
-    );
-    item.status =
-      context.page.confirmation === 'AUTO' ? 'CONFIRMED' : 'PENDING';
-    if (item.status === 'PENDING') {
-      const [{ deadline }] = await manager.query<{ deadline: Date }[]>(
-        "SELECT least($1::timestamptz, statement_timestamp() + interval '30 minutes') AS deadline",
-        [item.startsAt],
-      );
-      item.bookingPendingUntil = holdUntil
-        ? new Date(Math.min(holdUntil.getTime(), deadline.getTime()))
-        : deadline;
-    } else {
-      item.bookingPendingUntil = null;
-    }
-    if (previous?.serviceId === item.serviceId && previous)
-      item.priceCentsSnapshot = previous.priceCentsSnapshot;
-    const saved = await manager.getRepository(BarberAppointment).save(item);
-    await this.notifications.record(
-      manager,
-      saved,
-      previous ? 'RESCHEDULED' : 'CREATED',
-      previous?.startsAt,
-    );
-    if (previous?.status !== 'CONFIRMED' && saved.status === 'CONFIRMED')
-      await this.notifications.record(manager, saved, 'CONFIRMED');
-    return saved;
-  }
-
-  async cancel(manager: EntityManager, appointment: BarberAppointment) {
-    appointment.status = 'CANCELLED';
-    appointment.bookingPendingUntil = null;
-    const saved = await manager
-      .getRepository(BarberAppointment)
-      .save(appointment);
-    await this.notifications.record(manager, saved, 'CANCELLED');
-    return saved;
-  }
-}
-
-@Injectable()
 export class PublicBookingService {
   constructor(
     private readonly data: DataSource,
-    private readonly barber: BarberBookingSource,
+    @Inject(BOOKING_SOURCES) private readonly sources: readonly BookingSource[],
     private readonly identity: PublicBookingIdentityService,
   ) {}
 
   private source(module: string) {
-    if (module !== 'barber') throw unavailable();
-    return this.barber;
+    const source = this.sources.find((candidate) => candidate.key === module);
+    if (!source) throw unavailable();
+    return source;
   }
 
   private async context(
@@ -238,21 +111,34 @@ export class PublicBookingService {
     slug: string,
     module: string,
     lock = false,
+    write = lock,
   ) {
-    this.source(module);
-    const [context] = await manager.query<Omit<Context, 'module'>[]>(
+    const source = this.source(module);
+    const [context] = await manager.query<
+      Omit<Context, 'module' | 'timezone'>[]
+    >(
       `
-      SELECT o.id AS "organizationId",o.name AS "organizationName",
-        coalesce(p.timezone,'Europe/Lisbon') AS timezone
+      SELECT o.id AS "organizationId",o.name AS "organizationName"
       FROM organizations o JOIN organization_modules m ON m.organization_id=o.id
-      LEFT JOIN barber_business_profiles p ON p.organization_id=o.id
+
       WHERE o.slug=$1 AND o.is_active AND m.key=$2 AND m.enabled
       ${lock ? 'FOR SHARE OF o,m' : ''}
     `,
       [slug, module],
     );
     if (!context) throw unavailable();
-    return { ...context, module };
+    const mode = await capabilityMode(
+      manager,
+      context.organizationId,
+      'public-booking',
+    );
+    if (mode === 'blocked' || (write && mode === 'read_only'))
+      throw unavailable();
+    return {
+      ...context,
+      module,
+      timezone: await source.timezone(manager, context.organizationId),
+    };
   }
 
   private async page(manager: EntityManager, context: Context, lock = false) {
@@ -269,8 +155,9 @@ export class PublicBookingService {
     slug: string,
     module: string,
     lock = false,
+    write = lock,
   ) {
-    const context = await this.context(manager, slug, module, lock);
+    const context = await this.context(manager, slug, module, lock, write);
     const page = await this.page(manager, context, lock);
     if (!page?.enabled) throw unavailable();
     return { ...context, page };
@@ -444,7 +331,7 @@ export class PublicBookingService {
     context: PublishedContext,
     input: PublicBookingTimeDto,
   ) {
-    const instant = appointmentDateTimeToInstant(
+    const instant = this.source(context.module).toInstant(
       input.date,
       input.startTime,
       context.timezone,
@@ -568,11 +455,14 @@ export class PublicBookingService {
 
   private async quota(
     manager: EntityManager,
-    organization: string,
+    context: PublishedContext,
     phoneHash: string,
     date: string,
     excluding?: string,
   ) {
+    const { organizationId: organization, module } = context;
+    const limit = this.source(module).dailyContactLimit;
+    if (limit === undefined) return;
     await manager.query(
       'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
       [`public-booking-count:${organization}:${phoneHash}:${date}`],
@@ -582,8 +472,8 @@ export class PublicBookingService {
       SELECT count(DISTINCT coalesce(root_id,id))::int AS count FROM public_booking_records
       WHERE organization_id=$1 AND phone_hash=$2 AND local_day=$3 AND status IN ('PENDING','CONFIRMED')
         AND NOT EXISTS (
-          SELECT 1 FROM barber_appointments a
-          WHERE public_booking_records.module_key='barber' AND public_booking_records.status='PENDING'
+          SELECT 1 FROM public_booking_appointment_states a
+          WHERE a.module_key=public_booking_records.module_key AND public_booking_records.status='PENDING'
             AND a.organization_id=$1 AND a.id=public_booking_records.appointment_id
             AND a.booking_pending_until <= statement_timestamp()
         )
@@ -591,7 +481,7 @@ export class PublicBookingService {
     `,
       [organization, phoneHash, date, excluding ?? null],
     );
-    if (row.count >= 2)
+    if (row.count >= limit)
       throw new ConflictException(
         'Não foi possível reservar este horário. Escolha outra data ou contacte a empresa.',
       );
@@ -599,7 +489,7 @@ export class PublicBookingService {
 
   private response(
     context: PublishedContext,
-    appointment: BarberAppointment,
+    appointment: BookingAppointment,
     token?: string,
   ) {
     return {
@@ -646,6 +536,8 @@ export class PublicBookingService {
       this.data.manager,
       slug,
       module,
+      false,
+      true,
     );
     return this.identity.start(organizationId, module, {
       phone: normalizeBookingPhone(input.phone),
@@ -662,6 +554,8 @@ export class PublicBookingService {
       this.data.manager,
       slug,
       module,
+      false,
+      true,
     );
     return this.identity.verify(
       organizationId,
@@ -714,14 +608,14 @@ export class PublicBookingService {
       `,
         [context.organizationId, module, input.requestKey],
       );
-      const appointments = manager.getRepository(BarberAppointment);
       if (prior) {
         if (prior.requestHash !== requestHash)
           throw new ConflictException('Este pedido já foi utilizado.');
-        const appointment = await appointments.findOneBy({
-          organizationId: context.organizationId,
-          id: prior.appointmentId,
-        });
+        const appointment = await source.findAppointment(
+          manager,
+          context.organizationId,
+          prior.appointmentId,
+        );
         if (!appointment) throw unavailable();
         return this.bookingResponse(manager, context, prior.id, [appointment]);
       }
@@ -737,19 +631,16 @@ export class PublicBookingService {
       for (const date of [
         ...new Set(requested.map((item) => item.date)),
       ].sort())
-        await this.quota(manager, context.organizationId, phoneHash, date);
-      const clients = manager.getRepository(BarberClient);
-      const client = await clients.save(
-        clients.create({
-          organizationId: context.organizationId,
-          fullName: name,
-          phone,
-          email,
-          responsibleProfessionalId: requested[0].professionalId,
-        }),
-      );
+        await this.quota(manager, context, phoneHash, date);
+      const clientId = await source.createClient(manager, {
+        organizationId: context.organizationId,
+        name,
+        phone,
+        email,
+        professionalId: requested[0].professionalId,
+      });
       const token = randomBytes(32).toString('base64url');
-      const items: BarberAppointment[] = [];
+      const items: BookingAppointment[] = [];
       let rootId: string | null = null;
       for (const [position, item] of requested.entries()) {
         const previous = items.at(-1);
@@ -757,7 +648,7 @@ export class PublicBookingService {
           manager,
           context,
           item,
-          client.id,
+          clientId,
           undefined,
           items[0]?.bookingPendingUntil ?? undefined,
         );
@@ -802,12 +693,12 @@ export class PublicBookingService {
     manager: EntityManager,
     context: PublishedContext,
     phoneHash: string,
-    appointment: BarberAppointment,
+    appointment: BookingAppointment,
   ) {
     const [existing] = await manager.query<{ id: string }[]>(
       `
-      SELECT a.id FROM public_booking_records b JOIN barber_appointments a
-        ON a.organization_id=b.organization_id AND a.id=b.appointment_id
+      SELECT a.id FROM public_booking_records b JOIN public_booking_appointment_states a
+        ON a.organization_id=b.organization_id AND a.module_key=b.module_key AND a.id=b.appointment_id
       WHERE b.organization_id=$1 AND b.module_key=$2 AND b.phone_hash=$3 AND a.id<>$4
         AND a.starts_at < $5 AND a.ends_at > $6
         AND (a.status='CONFIRMED' OR (a.status='PENDING' AND
@@ -831,7 +722,13 @@ export class PublicBookingService {
 
   async recover(slug: string, module: string, input: PublicBookingRecoveryDto) {
     this.identity.assertAvailable();
-    const context = await this.published(this.data.manager, slug, module);
+    const context = await this.published(
+      this.data.manager,
+      slug,
+      module,
+      false,
+      true,
+    );
     const digest = this.identity.recoveryEmailDigest(
       context.organizationId,
       module,
@@ -856,8 +753,8 @@ export class PublicBookingService {
             OR root.last_recovery_at < statement_timestamp()-interval '1 minute')
           AND v.email_verified_at IS NOT NULL AND v.email_digest=$4
           AND EXISTS (
-            SELECT 1 FROM public_booking_records r JOIN barber_appointments a
-              ON a.organization_id=r.organization_id AND a.id=r.appointment_id
+            SELECT 1 FROM public_booking_records r JOIN public_booking_appointment_states a
+              ON a.organization_id=r.organization_id AND a.module_key=r.module_key AND a.id=r.appointment_id
             WHERE coalesce(r.root_id,r.id)=root.id AND r.expires_at>statement_timestamp()
               AND (a.status='CONFIRMED' OR (a.status='PENDING' AND
                 (a.booking_pending_until IS NULL OR a.booking_pending_until>statement_timestamp())))
@@ -882,35 +779,18 @@ export class PublicBookingService {
     return { accepted: true };
   }
 
-  private async bookingItems(
-    manager: EntityManager,
-    context: PublishedContext,
-    rootId: string,
-  ) {
-    return manager
-      .getRepository(BarberAppointment)
-      .createQueryBuilder('appointment')
-      .innerJoin(
-        'public_booking_records',
-        'record',
-        'record.organization_id=appointment.organization_id AND record.appointment_id=appointment.id',
-      )
-      .where(
-        'record.organization_id=:org AND record.module_key=:module AND coalesce(record.root_id,record.id)=:rootId',
-        { org: context.organizationId, module: context.module, rootId },
-      )
-      .orderBy('record.item_position', 'ASC')
-      .getMany();
-  }
-
   private async bookingResponse(
     manager: EntityManager,
     context: PublishedContext,
     rootId: string,
-    fallback: BarberAppointment[],
+    fallback: BookingAppointment[],
     token?: string,
   ) {
-    const items = await this.bookingItems(manager, context, rootId);
+    const items = await this.source(context.module).bookingItems(
+      manager,
+      context,
+      rootId,
+    );
     const appointments = items.length ? items : fallback;
     const representative =
       appointments.find((item) => active.includes(item.status)) ??
@@ -953,8 +833,8 @@ export class PublicBookingService {
       WHERE root.organization_id=$1 AND root.module_key=$2 AND root.token_hash=$3
         AND root.root_id IS NULL AND root.revoked_at IS NULL
         AND EXISTS (
-          SELECT 1 FROM public_booking_records r JOIN barber_appointments a
-            ON a.organization_id=r.organization_id AND a.id=r.appointment_id
+          SELECT 1 FROM public_booking_records r JOIN public_booking_appointment_states a
+            ON a.organization_id=r.organization_id AND a.module_key=r.module_key AND a.id=r.appointment_id
           WHERE coalesce(r.root_id,r.id)=root.id AND r.expires_at>statement_timestamp()
             AND (a.status='CONFIRMED' OR (a.status='PENDING' AND
               (a.booking_pending_until IS NULL OR a.booking_pending_until>statement_timestamp())))
@@ -963,7 +843,11 @@ export class PublicBookingService {
       [context.organizationId, context.module, hash(token)],
     );
     if (!record) throw unavailable();
-    const items = await this.bookingItems(manager, context, record.id);
+    const items = await this.source(context.module).bookingItems(
+      manager,
+      context,
+      record.id,
+    );
     return { record, items };
   }
 
@@ -1010,9 +894,9 @@ export class PublicBookingService {
   private async moveAll(
     manager: EntityManager,
     context: PublishedContext,
-    source: BarberBookingSource,
+    source: BookingSource,
     record: Booking,
-    items: BarberAppointment[],
+    items: BookingAppointment[],
     input: PublicBookingRescheduleDto,
   ) {
     const current = items.filter((item) => active.includes(item.status));
@@ -1040,16 +924,10 @@ export class PublicBookingService {
       this.appointmentInstant(context, move);
     }
     for (const date of [...new Set(requested.map((move) => move.date))].sort())
-      await this.quota(
-        manager,
-        context.organizationId,
-        record.phoneHash,
-        date,
-        record.id,
-      );
+      await this.quota(manager, context, record.phoneHash, date, record.id);
 
     const ignored = current.map((item) => item.id);
-    const saved: BarberAppointment[] = [];
+    const saved: BookingAppointment[] = [];
     for (const [position, move] of requested.entries()) {
       const previous = current[position];
       const clientId = previous.clientId;
@@ -1119,7 +997,7 @@ export class PublicBookingService {
         );
       await this.quota(
         manager,
-        context.organizationId,
+        context,
         record.phoneHash,
         input.date,
         record.id,

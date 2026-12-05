@@ -21,11 +21,10 @@ import {
 import type { ProfileData } from "@/lib/auth-session";
 import type { WorkspaceData } from "@/lib/workspace-api";
 
-const moduleLabels: Record<string, string> = {
-  developer: "Developer",
-  barber: "Barber",
-  hairdresser: "Hairdresser",
-  dentist: "Dentist",
+const capabilityIcons: Record<string, typeof Boxes> = {
+  finance: Wallet,
+  reporting: ChartNoAxesCombined,
+  "public-booking": CalendarDays,
 };
 
 const WorkspaceContext = createContext<{
@@ -67,90 +66,91 @@ export function WorkspaceShell({
   }, [mobileOpen]);
   const pathname = usePathname();
   const router = useRouter();
-  const { organization, role, permissions, modules } = workspace;
+  const { organization, role, capabilities } = workspace;
   const canManage = role === "owner" || role === "admin";
-  const visibleModules = modules.filter(
-    ({ key, enabled }) =>
-      enabled && (canManage || permissions.includes(`${key}:read`)),
-  );
-  const links = [
+  const base = "/workspace/" + organization.slug;
+  const available = capabilities
+    .filter(
+      ({ available, hidden, mode }) =>
+        available && !hidden && mode !== "blocked",
+    )
+    .map(({ key, section, label, path }) => ({
+      href: base + "/" + path,
+      label,
+      section,
+      icon: capabilityIcons[key] ?? Boxes,
+    }));
+  const groups = [
     {
-      href: `/workspace/${organization.slug}`,
-      label: "Dashboard",
-      icon: LayoutDashboard,
+      title: "Workspace",
+      links: [{ href: base, label: "Dashboard", icon: LayoutDashboard }],
     },
     {
-      href: `/workspace/${organization.slug}/members`,
-      label: "Members",
-      icon: Users,
+      title: "Funcionalidades gerais",
+      links: available.filter(({ section }) => section === "shared"),
     },
-    ...(canManage
-      ? [
-          {
-            href: `/workspace/${organization.slug}/reports`,
-            label: "Relatórios",
-            icon: ChartNoAxesCombined,
-          },
-          {
-            href: `/workspace/${organization.slug}/finance`,
-            label: "Financeiro",
-            icon: Wallet,
-          },
-          {
-            href: `/workspace/${organization.slug}/modules`,
-            label: "Modules",
-            icon: Boxes,
-          },
-        ]
-      : []),
-    ...(canManage
-      ? [
-          {
-            href: `/workspace/${organization.slug}/settings`,
-            label: "Organization settings",
-            icon: Settings,
-          },
-        ]
-      : []),
-    ...(canManage && visibleModules.some(({ key }) => key === "barber")
-      ? [
-          {
-            href: `/workspace/${organization.slug}/barber/public-booking`,
-            label: "Agendamento público",
-            icon: CalendarDays,
-          },
-        ]
-      : []),
-    ...visibleModules.map(({ key }) => ({
-      href:
-        key === "barber"
-          ? `/workspace/${organization.slug}/barber`
-          : `/workspace/${organization.slug}/modules/${key}`,
-      label: moduleLabels[key] ?? key,
-      icon: Boxes,
-    })),
+    {
+      title: "Funcionalidades específicas",
+      links: available.filter(({ section }) => section === "professional"),
+    },
+    {
+      title: "Administração",
+      links: [
+        { href: base + "/members", label: "Membros", icon: Users },
+        ...(canManage
+          ? [
+              { href: base + "/modules", label: "Módulos", icon: Boxes },
+              {
+                href: base + "/settings",
+                label: "Configurações",
+                icon: Settings,
+              },
+            ]
+          : []),
+        ...(role === "owner"
+          ? [
+              {
+                href: base + "/capabilities",
+                label: "Funcionalidades",
+                icon: Settings,
+              },
+            ]
+          : []),
+      ],
+    },
   ];
 
   const sidebar = (
     <nav aria-label="Workspace navigation" className="space-y-1 p-3">
-      {links.map(({ href, label, icon: Icon }) => {
-        const active =
-          pathname === href ||
-          (href.endsWith("/settings") && pathname.startsWith(`${href}/`));
-        return (
-          <Link
-            aria-current={active ? "page" : undefined}
-            className={`flex items-center gap-3 rounded-md px-3 py-2.5 text-sm ${active ? "bg-sidebar-accent font-medium" : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"}`}
-            href={href}
-            key={href}
-            onClick={() => setMobileOpen(false)}
-            title={collapsed ? label : undefined}
-          >
-            <Icon aria-hidden="true" className="size-4 shrink-0" />
-            {!collapsed && <span>{label}</span>}
-          </Link>
-        );
-      })}
+      {groups
+        .filter(({ links }) => links.length > 0)
+        .map(({ title, links }) => (
+          <div key={title} className="space-y-1">
+            {!collapsed && (
+              <p className="px-3 pt-2 text-xs font-medium text-muted-foreground">
+                {title}
+              </p>
+            )}
+            {links.map(({ href, label, icon: Icon }) => {
+              const active =
+                pathname === href ||
+                (href.endsWith("/settings") && pathname.startsWith(`${href}/`));
+              return (
+                <Link
+                  aria-current={active ? "page" : undefined}
+                  className={`flex items-center gap-3 rounded-md px-3 py-2.5 text-sm ${active ? "bg-sidebar-accent font-medium" : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"}`}
+                  href={href}
+                  key={href}
+                  onClick={() => setMobileOpen(false)}
+                  title={collapsed ? label : undefined}
+                >
+                  <Icon aria-hidden="true" className="size-4 shrink-0" />
+                  {!collapsed && <span>{label}</span>}
+                </Link>
+              );
+            })}
+          </div>
+        ))}
       {!collapsed && (
         <Link
           className="flex items-center gap-3 rounded-md px-3 py-2.5 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"

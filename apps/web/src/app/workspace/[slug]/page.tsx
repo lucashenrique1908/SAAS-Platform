@@ -18,8 +18,10 @@ export default function WorkspaceDashboardPage() {
     workspace;
   const canManage = role === "owner" || role === "admin";
   const availableModules = modules.filter(
-    ({ key, enabled }) =>
-      enabled && (canManage || permissions.includes(`${key}:read`)),
+    ({ key, enabled, operational }) =>
+      enabled &&
+      operational &&
+      (canManage || permissions.includes(`${key}:read`)),
   );
 
   return (

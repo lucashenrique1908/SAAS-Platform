@@ -2,19 +2,16 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Resend } from 'resend';
 
-export interface BarberEmail {
-  to: string;
-  subject: string;
-  text: string;
-  html: string;
-  replyTo?: string;
-}
+import type {
+  NotificationDelivery,
+  NotificationEmail,
+  NotificationProvider,
+} from '../notifications/notification-delivery.js';
 
-export type BarberDelivery =
-  | { providerId: string }
-  | { reason: string; retryable: boolean; retryAfterSeconds?: number };
+export type BarberEmail = NotificationEmail;
+export type BarberDelivery = NotificationDelivery;
 
-export abstract class BarberEmailProvider {
+export abstract class BarberEmailProvider implements NotificationProvider<BarberEmail> {
   abstract send(
     email: BarberEmail,
     idempotencyKey: string,

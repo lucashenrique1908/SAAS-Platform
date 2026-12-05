@@ -1,6 +1,19 @@
 import { cookies } from "next/headers";
 import type { ProfileData } from "./auth-session";
 
+export type WorkspaceCapability = {
+  key: string;
+  label: string;
+  path: string;
+  available: boolean;
+  configurable: boolean;
+  eligibleDeletion: boolean;
+  section: "shared" | "professional";
+  mode: "active" | "blocked" | "read_only";
+  hidden: boolean;
+  position: number;
+};
+
 export type WorkspaceData = {
   organization: {
     id: string;
@@ -22,7 +35,8 @@ export type WorkspaceData = {
   role: "owner" | "admin" | "member";
   permissions: string[];
   membersCount: number;
-  modules: Array<{ key: string; enabled: boolean }>;
+  capabilities: WorkspaceCapability[];
+  modules: Array<{ key: string; enabled: boolean; operational: boolean }>;
   activity: Array<{
     id: string;
     type: string;
