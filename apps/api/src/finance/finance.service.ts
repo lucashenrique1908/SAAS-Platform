@@ -148,8 +148,23 @@ export class FinanceService {
           ORDER BY effective_at DESC,source,id DESC LIMIT ${pageSize + 1} OFFSET $11`,
         [...params, (query.page - 1) * pageSize],
       );
-      const summary = await manager.query<Record<string, unknown>[]>(
-        `${sql} SELECT currency, module_key, category_name, method_name,
+      const summary = await this.summary(organization, query, manager);
+      return {
+        rows: rows.slice(0, pageSize),
+        hasMore: rows.length > pageSize,
+        summary,
+      };
+    });
+  }
+
+  async summary(
+    organization: string,
+    query: FinanceQuery,
+    manager = this.data.manager,
+  ) {
+    const { sql, params } = this.scope(organization, query);
+    return manager.query<Record<string, unknown>[]>(
+      `${sql} SELECT currency, module_key, category_name, method_name,
           local_date::text AS local_date,
           coalesce(sum(amount_cents) FILTER (WHERE kind='INCOME' AND status='SETTLED'),0)::text AS received,
           coalesce(sum(amount_cents) FILTER (WHERE kind='REFUND' AND status='SETTLED'),0)::text AS refunded,
@@ -163,14 +178,8 @@ export class FinanceService {
           FROM scoped
           GROUP BY currency,GROUPING SETS ((),(module_key),(category_name),(method_name),(local_date))
           ORDER BY dimension,local_date,module_key,category_name,method_name`,
-        params,
-      );
-      return {
-        rows: rows.slice(0, pageSize),
-        hasMore: rows.length > pageSize,
-        summary,
-      };
-    });
+      params,
+    );
   }
 
   async csv(organization: string, query: FinanceQuery) {

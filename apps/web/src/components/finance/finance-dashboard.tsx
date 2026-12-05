@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { formatMoney, parseMoneyToCents } from "@/lib/value-format";
+import { financeTotals } from "@/lib/finance-totals";
 
 type Totals = {
   currency: string;
@@ -323,16 +324,15 @@ export function FinanceDashboard({
       {report?.summary
         .filter(({ dimension }) => dimension === "TOTAL")
         .map((row) => {
-          const net = BigInt(row.received) - BigInt(row.refunded);
-          const result = net - BigInt(row.spent);
+          const { net, cash } = financeTotals(row);
           const metrics = [
             ["Recebido", row.received],
             ["Reembolsado", row.refunded],
-            ["Recebimento líquido", net.toString()],
+            ["Recebimento líquido", net],
             ["Despesas pagas", row.spent],
             ["Receitas pendentes", row.incoming],
             ["Despesas pendentes", row.outgoing],
-            ["Resultado de caixa", result.toString()],
+            ["Resultado de caixa", cash],
           ];
           return (
             <dl

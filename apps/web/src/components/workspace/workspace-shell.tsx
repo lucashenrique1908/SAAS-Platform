@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { Dialog } from "@base-ui/react/dialog";
 import {
   Boxes,
+  ChartNoAxesCombined,
   Wallet,
   Building2,
   LayoutDashboard,
@@ -84,6 +85,11 @@ export function WorkspaceShell({
     },
     ...(canManage
       ? [
+          {
+            href: `/workspace/${organization.slug}/reports`,
+            label: "Relatórios",
+            icon: ChartNoAxesCombined,
+          },
           {
             href: `/workspace/${organization.slug}/finance`,
             label: "Financeiro",
