@@ -124,6 +124,7 @@ export class BarberNotificationWorker implements OnModuleInit, OnModuleDestroy {
         AND EXISTS (
           SELECT 1 FROM barber_appointments a WHERE a.organization_id = s.organization_id
             AND a.professional_id = p.id AND a.status IN ('PENDING','CONFIRMED')
+            AND (a.booking_pending_until IS NULL OR a.booking_pending_until > statement_timestamp())
             AND (a.starts_at AT TIME ZONE coalesce(b.timezone,'Europe/Lisbon'))::date = local.clock::date
         )
       ON CONFLICT (event_key) DO NOTHING
@@ -136,7 +137,9 @@ export class BarberNotificationWorker implements OnModuleInit, OnModuleDestroy {
       SELECT CASE WHEN $5 LIKE 'CUSTOMER_%' THEN c.email ELSE p.email END AS email,
         o.name AS organization, c.full_name AS customer, p.display_name AS professional,
         a.service_name_snapshot AS service, a.duration_minutes_snapshot AS duration, a.price_cents_snapshot AS "priceCents", coalesce(b.timezone,'Europe/Lisbon') AS "timeZone",
-        a.starts_at AS "startsAt", a.status AS "appointmentStatus", s.reminder_minutes AS "reminderMinutes",
+        a.starts_at AS "startsAt",
+        CASE WHEN a.status = 'PENDING' AND a.booking_pending_until <= statement_timestamp()
+          THEN 'EXPIRED' ELSE a.status END AS "appointmentStatus", s.reminder_minutes AS "reminderMinutes",
         (a.client_id IS NOT DISTINCT FROM $3::uuid AND a.professional_id IS NOT DISTINCT FROM $4::uuid) AS "sameRecipient",
         (o.is_active AND m.enabled AND s.enabled AND $5 = ANY(s.event_types) AND
          ($5 LIKE 'CUSTOMER_%' OR (p.is_active AND (pref.event_types IS NULL OR substring($5 from 14) = ANY(pref.event_types))))) AS enabled

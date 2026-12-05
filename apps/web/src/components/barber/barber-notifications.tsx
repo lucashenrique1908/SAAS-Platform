@@ -50,6 +50,7 @@ const eventLabels: Record<string, string> = {
   CUSTOMER_UPDATED: "Alteração",
   CUSTOMER_RESCHEDULED: "Reagendamento",
   CUSTOMER_CANCELLED: "Cancelamento",
+  CUSTOMER_EXPIRED: "Expiração do pedido",
   CUSTOMER_COMPLETED: "Conclusão",
   CUSTOMER_PENDING_REMINDER: "Lembrete de marcação pendente",
   CUSTOMER_CONFIRMED_REMINDER: "Lembrete de marcação confirmada",
@@ -57,6 +58,7 @@ const eventLabels: Record<string, string> = {
   PROFESSIONAL_UPDATED: "Alteração",
   PROFESSIONAL_RESCHEDULED: "Reagendamento",
   PROFESSIONAL_CANCELLED: "Cancelamento",
+  PROFESSIONAL_EXPIRED: "Expiração do pedido",
   PROFESSIONAL_REMINDER: "Lembrete",
   PROFESSIONAL_DAILY_SUMMARY: "Resumo diário",
 };

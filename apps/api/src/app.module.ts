@@ -19,6 +19,7 @@ import { AppService } from './app.service.js';
 import { OrganizationsModule } from './organizations/organizations.module.js';
 import { FinanceModule } from './finance/finance.module.js';
 import { ReportingModule } from './reporting/reporting.module.js';
+import { PublicBookingModule } from './public-booking/public-booking.module.js';
 import { DevelopersModule } from './developers/developers.module.js';
 import { BarberModule } from './barber/barber.module.js';
 import {
@@ -70,6 +71,7 @@ import {
     BarberModule,
     FinanceModule,
     ReportingModule,
+    PublicBookingModule,
   ],
   controllers: [AppController],
   providers: [

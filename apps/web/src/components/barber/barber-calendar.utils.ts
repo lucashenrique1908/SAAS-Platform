@@ -14,6 +14,16 @@ export const APPOINTMENT_STATUSES = {
     className:
       "border-emerald-300 bg-emerald-100 text-emerald-950 dark:bg-emerald-950 dark:text-emerald-100",
   },
+  EXPIRED: {
+    label: "Expirada",
+    className:
+      "border-slate-400 bg-slate-200 text-slate-950 dark:bg-slate-800 dark:text-slate-100",
+  },
+  NO_SHOW: {
+    label: "Falta",
+    className:
+      "border-violet-400 bg-violet-100 text-violet-950 dark:bg-violet-950 dark:text-violet-100",
+  },
   CANCELLED: {
     label: "Cancelada",
     className:

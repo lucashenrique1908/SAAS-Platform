@@ -106,7 +106,14 @@ export class AppointmentQueryDto {
   @IsOptional() @IsUUID() professionalId?: string;
   @IsOptional() @IsUUID() clientId?: string;
   @IsOptional()
-  @IsIn(['PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED'])
+  @IsIn([
+    'PENDING',
+    'CONFIRMED',
+    'COMPLETED',
+    'CANCELLED',
+    'EXPIRED',
+    'NO_SHOW',
+  ])
   status?: string;
 }
 
@@ -131,5 +138,6 @@ export class AppointmentDto {
 }
 
 export class AppointmentStatusDto {
-  @IsIn(['CONFIRMED', 'COMPLETED', 'CANCELLED']) status!: string;
+  @IsOptional() @IsBoolean() includeReservation?: boolean;
+  @IsIn(['CONFIRMED', 'COMPLETED', 'CANCELLED', 'NO_SHOW']) status!: string;
 }

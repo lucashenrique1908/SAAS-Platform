@@ -393,6 +393,7 @@ export class BarberController {
       req.authUser!.id,
       req.organizationMembership!,
       dto.status,
+      dto.includeReservation,
     );
   }
 

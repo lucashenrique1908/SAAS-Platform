@@ -47,6 +47,7 @@ const LABELS: Record<string, string> = {
   UPDATED: 'Marcação atualizada',
   RESCHEDULED: 'Marcação reagendada',
   CANCELLED: 'Marcação cancelada',
+  EXPIRED: 'Pedido de marcação expirado',
   COMPLETED: 'Marcação concluída',
   PENDING_REMINDER: 'Lembrete de marcação pendente',
   CONFIRMED_REMINDER: 'Lembrete de marcação confirmada',

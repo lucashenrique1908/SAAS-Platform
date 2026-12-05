@@ -32,6 +32,7 @@ import {
 import { BarberController } from './barber.controller.js';
 import { BarberCustomerController } from './barber-customer.controller.js';
 import { BarberServiceLayer } from './barber.service.js';
+import { BarberBookingExpiryService } from './barber-booking-expiry.service.js';
 import { BarberSchedulingService } from './barber-scheduling.service.js';
 import { BarberPaymentsController } from './barber-payments.controller.js';
 import { BarberPaymentsService } from './barber-payments.service.js';
@@ -61,6 +62,7 @@ import {
       BarberPaymentMovement,
     ]),
   ],
+  exports: [BarberSchedulingService, BarberNotificationEventsService],
   controllers: [
     BarberController,
     BarberPaymentsController,
@@ -74,6 +76,7 @@ import {
     BarberAccessGuard,
     BarberServiceLayer,
     BarberSchedulingService,
+    BarberBookingExpiryService,
     BarberPaymentsService,
     BarberNotificationSettingsService,
     BarberNotificationEventsService,

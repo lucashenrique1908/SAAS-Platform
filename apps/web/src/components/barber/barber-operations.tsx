@@ -434,12 +434,15 @@ export function BarberOperations({
     }
   }
 
-  async function status(id: string, next: string) {
+  async function status(id: string, next: string, includeReservation = false) {
     setBusy(true);
     setError("");
     setMessage("");
     try {
-      await request(`appointments/${id}/status`, "PATCH", { status: next });
+      await request(`appointments/${id}/status`, "PATCH", {
+        status: next,
+        includeReservation,
+      });
       setMessage(`Marcação ${statusLabel[next].toLowerCase()}.`);
       refreshAvailability();
     } catch (cause) {
@@ -465,6 +468,8 @@ export function BarberOperations({
     CONFIRMED: "Confirmada",
     COMPLETED: "Concluída",
     CANCELLED: "Cancelada",
+    EXPIRED: "Expirada",
+    NO_SHOW: "Falta",
   };
   const inputClass =
     "rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
@@ -619,12 +624,7 @@ export function BarberOperations({
                       }
                     >
                       <option value="">Todos os estados</option>
-                      {Object.entries({
-                        PENDING: "Pendente",
-                        CONFIRMED: "Confirmada",
-                        COMPLETED: "Concluída",
-                        CANCELLED: "Cancelada",
-                      }).map(([key, label]) => (
+                      {Object.entries(statusLabel).map(([key, label]) => (
                         <option key={key} value={key}>
                           {label}
                         </option>
@@ -684,6 +684,12 @@ export function BarberOperations({
                                 item.financialStatus as keyof typeof financialLabels
                               ] ?? "Por consultar"}
                             </p>
+                            {Number(item.bookingSize) > 1 && (
+                              <p className="text-sm">
+                                Serviço {Number(item.bookingPosition) + 1} de{" "}
+                                {Number(item.bookingSize)} na reserva
+                              </p>
+                            )}
                             {item.notes && (
                               <p className="mt-1 text-sm">
                                 {String(item.notes)}
@@ -741,6 +747,36 @@ export function BarberOperations({
                                       }
                                     >
                                       Concluir
+                                    </button>
+                                  )}
+                                  {Number(item.bookingSize) > 1 &&
+                                    item.status === "PENDING" &&
+                                    canAdmin && (
+                                      <button
+                                        type="button"
+                                        className={inputClass}
+                                        disabled={busy}
+                                        onClick={() =>
+                                          void status(
+                                            String(item.id),
+                                            "CONFIRMED",
+                                            true,
+                                          )
+                                        }
+                                      >
+                                        Confirmar reserva inteira
+                                      </button>
+                                    )}
+                                  {item.canMarkNoShow === true && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      className={inputClass}
+                                      onClick={() =>
+                                        void status(String(item.id), "NO_SHOW")
+                                      }
+                                    >
+                                      Registar falta
                                     </button>
                                   )}
                                   <button
