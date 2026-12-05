@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { Dialog } from "@base-ui/react/dialog";
 import {
   Boxes,
+  CalendarDays,
   ChartNoAxesCombined,
   Wallet,
   Building2,
@@ -108,6 +109,15 @@ export function WorkspaceShell({
             href: `/workspace/${organization.slug}/settings`,
             label: "Organization settings",
             icon: Settings,
+          },
+        ]
+      : []),
+    ...(canManage && visibleModules.some(({ key }) => key === "barber")
+      ? [
+          {
+            href: `/workspace/${organization.slug}/barber/public-booking`,
+            label: "Agendamento público",
+            icon: CalendarDays,
           },
         ]
       : []),

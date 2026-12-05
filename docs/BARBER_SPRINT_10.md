@@ -54,3 +54,19 @@ Foram completadas 15 combinações de Owner, Admin e Member a 375, 390, 768, 102
 A autenticação da inspeção visual usou sessões sintéticas emitidas pela API antes da abertura do Edge. A fronteira de acesso do frontend e as respostas HTTP foram verificadas na aplicação integrada.
 
 **SPRINT APROVADA PARA PULL REQUEST**
+
+## Validação independente na missão de finalização
+
+A referência `4eb6722` foi exportada para um diretório temporário. Os resultados da nova execução e as evidências originais de browser estão relacionados no [relatório final](SAAS_SPRINTS_9_10_11_FINAL_VALIDATION.md).
+
+## Evidência independente na missão definitiva da Sprint 11
+
+O snapshot de `4eb6722` foi extraído sem mudar a branch de trabalho. O lockfile coincidiu com o da instalação local. A suíte unitária da API aprovou 101 casos em 11 ficheiros, sem falhas ou ignorados. A regressão restante, incluindo E2E independente com base descartável, continua pendente. [Registo da missão](BARBER_SPRINT_11_FINAL_REPORT.md#checkpoint-da-missão-definitiva)
+
+O lint da API também passou no snapshot histórico.
+
+O typecheck e o Prettier da API também passaram no snapshot.
+
+## Regressão independente de 4 de dezembro de 2026
+
+A referência histórica `4eb6722` e o lockfile foram confirmados. O código histórico conserva as verificações de identidade e do DataSource antes de migrations e limpeza dos dados de teste. A regressão E2E independente continua condicionada à recuperação da ligação PostgreSQL em 5433. Os resultados integrados da branch atual são acompanhados no [relatório da Sprint 11](BARBER_SPRINT_11_FINAL_REPORT.md).

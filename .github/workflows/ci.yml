@@ -5,6 +5,7 @@ on:
     branches:
       - develop
       - main
+      - feature/barber-sprint-10
   push:
     branches:
       - develop

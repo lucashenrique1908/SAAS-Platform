@@ -137,3 +137,19 @@ As capturas de Owner, Admin e Member no Edge foram guardadas em `artifacts/sprin
 A validação usou os mesmos endereços de origem na API e no frontend. Foram usados perfis temporários e sessões emitidas pela API local. Esta validação de acessibilidade tem o âmbito das verificações registadas.
 
 **SPRINT APROVADA PARA PULL REQUEST**
+
+## Validação independente na missão de finalização
+
+A referência `4dbffc0` foi exportada para um diretório temporário. Os resultados da nova execução e as evidências originais de browser estão relacionados no [relatório final](SAAS_SPRINTS_9_10_11_FINAL_VALIDATION.md).
+
+## Evidência independente na missão definitiva da Sprint 11
+
+O snapshot de `4dbffc0` foi extraído sem mudar a branch de trabalho. O lockfile coincidiu com o da instalação local. Lint, typecheck, Prettier e build da API e lint web passaram. A suíte unitária da API aprovou 101 casos em 11 ficheiros, sem falhas ou ignorados. A validação E2E independente com base descartável continua pendente. [Registo da missão](BARBER_SPRINT_11_FINAL_REPORT.md#checkpoint-da-missão-definitiva)
+
+O typecheck web e os 60 testes unitários web passaram no mesmo snapshot. O Prettier web reportou 77 ficheiros com divergências de formatação. A referência histórica foi mantida.
+
+O build web independente terminou com código 1 na resolução de `next/package.json` pelo Turbopack com dependências ligadas por junção. A repetição requer instalação própria dentro do snapshot.
+
+## Regressão independente de 4 de dezembro de 2026
+
+A referência histórica `4dbffc0` e o lockfile foram confirmados. O código histórico conserva as verificações de identidade e do DataSource antes de migrations e limpeza dos dados de teste. A regressão E2E independente continua condicionada à recuperação da ligação PostgreSQL em 5433. Os resultados integrados da branch atual são acompanhados no [relatório da Sprint 11](BARBER_SPRINT_11_FINAL_REPORT.md).

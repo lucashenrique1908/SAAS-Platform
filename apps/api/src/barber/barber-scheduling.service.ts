@@ -1,3 +1,4 @@
+import { BarberBookingExpiryService } from './barber-booking-expiry.service.js';
 import { BarberNotificationEventsService } from './barber-notification-events.service.js';
 import {
   BadRequestException,
@@ -37,9 +38,15 @@ import {
 } from './barber-time.utils.js';
 
 const ACTIVE_STATUSES = ['PENDING', 'CONFIRMED'];
+const EFFECTIVE_STATUS = `CASE WHEN appointment.status = 'PENDING'
+  AND appointment.booking_pending_until <= statement_timestamp()
+  THEN 'EXPIRED' ELSE appointment.status END`;
+const ACTIVE_APPOINTMENT = `appointment.status IN (:...statuses)
+  AND (${EFFECTIVE_STATUS}) IN (:...statuses)`;
 @Injectable()
 export class BarberSchedulingService {
   constructor(
+    private readonly expiry: BarberBookingExpiryService,
     private readonly notificationEvents: BarberNotificationEventsService,
     private readonly dataSource: DataSource,
     @InjectRepository(BarberBusinessProfile)
@@ -66,20 +73,20 @@ export class BarberSchedulingService {
     return membership.role === 'owner' || membership.role === 'admin';
   }
 
-  private async lockOrganizationSchedule(
+  async lockOrganizationSchedule(
     manager: import('typeorm').EntityManager,
     organizationId: string,
   ) {
-    await manager.query(
-      'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
-      [`barber-scheduling:${organizationId}`],
-    );
+    await this.expiry.lockAndExpire(manager, organizationId);
   }
 
-  private async timezone(organizationId: string) {
+  private async timezone(organizationId: string, manager?: EntityManager) {
     return (
-      (await this.profiles.findOne({ where: { organizationId } }))?.timezone ||
-      'Europe/Lisbon'
+      (
+        await (
+          manager?.getRepository(BarberBusinessProfile) ?? this.profiles
+        ).findOne({ where: { organizationId } })
+      )?.timezone || 'Europe/Lisbon'
     );
   }
 
@@ -252,7 +259,7 @@ export class BarberSchedulingService {
         .where('appointment.organization_id = :organizationId', {
           organizationId,
         })
-        .andWhere('appointment.status IN (:...statuses)', {
+        .andWhere(ACTIVE_APPOINTMENT, {
           statuses: ACTIVE_STATUSES,
         })
         .andWhere('appointment.starts_at > NOW()')
@@ -462,7 +469,7 @@ export class BarberSchedulingService {
         .where('appointment.organization_id = :organizationId', {
           organizationId,
         })
-        .andWhere('appointment.status IN (:...statuses)', {
+        .andWhere(ACTIVE_APPOINTMENT, {
           statuses: ACTIVE_STATUSES,
         })
         .andWhere(
@@ -572,7 +579,7 @@ export class BarberSchedulingService {
         .where('appointment.organization_id = :organizationId', {
           organizationId,
         })
-        .andWhere('appointment.status IN (:...statuses)', {
+        .andWhere(ACTIVE_APPOINTMENT, {
           statuses: ACTIVE_STATUSES,
         })
         .andWhere(
@@ -664,21 +671,45 @@ export class BarberSchedulingService {
       userId,
       membership,
     );
-    const timeZone = await this.timezone(organizationId);
-    const service = await this.services.findOne({
+    return this.availableForResources(
+      organizationId,
+      readableProfessionalIds,
+      query,
+    );
+  }
+
+  async availableForResources(
+    organizationId: string,
+    readableProfessionalIds: readonly string[] | null,
+    query: {
+      serviceId: string;
+      date: string;
+      professionalId?: string;
+      clientId?: string;
+      excludingAppointmentId?: string;
+      excludingIds?: readonly string[];
+    },
+    manager?: EntityManager,
+  ) {
+    const timeZone = await this.timezone(organizationId, manager);
+    const service = await (
+      manager?.getRepository(BarberService) ?? this.services
+    ).findOne({
       where: { id: query.serviceId, organizationId, isActive: true },
     });
     if (!service) throw new NotFoundException('Active service not found.');
     if (
       query.clientId &&
-      !(await this.clients.exists({
+      !(await (manager?.getRepository(BarberClient) ?? this.clients).exists({
         where: { id: query.clientId, organizationId },
       }))
     ) {
       throw new NotFoundException('Client not found.');
     }
     if (query.clientId && readableProfessionalIds !== null) {
-      const client = await this.clients.findOne({
+      const client = await (
+        manager?.getRepository(BarberClient) ?? this.clients
+      ).findOne({
         where: { id: query.clientId, organizationId },
       });
       if (
@@ -688,10 +719,15 @@ export class BarberSchedulingService {
         throw new NotFoundException('Client not found.');
       }
     }
-    const associations = await this.professionalServices.find({
+    const associations = await (
+      manager?.getRepository(BarberProfessionalService) ??
+      this.professionalServices
+    ).find({
       where: { organizationId, serviceId: service.id },
     });
-    const candidates = await this.professionals.find({
+    const candidates = await (
+      manager?.getRepository(BarberProfessional) ?? this.professionals
+    ).find({
       where: {
         organizationId,
         isActive: true,
@@ -711,7 +747,9 @@ export class BarberSchedulingService {
     );
     const nextLocalDate = `${nextDate.getUTCFullYear()}-${String(nextDate.getUTCMonth() + 1).padStart(2, '0')}-${String(nextDate.getUTCDate()).padStart(2, '0')}`;
     const dayEnd = localDateTimeToInstant(nextLocalDate, '00:00', timeZone);
-    const businessPeriods = await this.hours.find({
+    const businessPeriods = await (
+      manager?.getRepository(BarberWorkingHours) ?? this.hours
+    ).find({
       where: {
         organizationId,
         professionalId: IsNull(),
@@ -733,7 +771,9 @@ export class BarberSchedulingService {
         (readableProfessionalIds === null ||
           readableProfessionalIds.includes(item.id)),
     )) {
-      const workingPeriods = await this.hours.find({
+      const workingPeriods = await (
+        manager?.getRepository(BarberWorkingHours) ?? this.hours
+      ).find({
         where: {
           organizationId,
           professionalId: professional.id,
@@ -741,7 +781,9 @@ export class BarberSchedulingService {
         },
         order: { startTime: 'ASC' },
       });
-      const exceptions = await this.exceptions
+      const exceptions = await (
+        manager?.getRepository(BarberAvailabilityException) ?? this.exceptions
+      )
         .createQueryBuilder('exception')
         .where('exception.organization_id = :organizationId', {
           organizationId,
@@ -755,13 +797,15 @@ export class BarberSchedulingService {
           { dayStart, dayEnd },
         )
         .getMany();
-      const busyQuery = this.appointments
+      const busyQuery = (
+        manager?.getRepository(BarberAppointment) ?? this.appointments
+      )
         .createQueryBuilder('appointment')
         .where(
           'appointment.organization_id = :organizationId AND appointment.professional_id = :professionalId',
           { organizationId, professionalId: professional.id },
         )
-        .andWhere('appointment.status IN (:...statuses)', {
+        .andWhere(ACTIVE_APPOINTMENT, {
           statuses: ACTIVE_STATUSES,
         })
         .andWhere(
@@ -772,15 +816,19 @@ export class BarberSchedulingService {
         busyQuery.andWhere('appointment.id != :excludingAppointmentId', {
           excludingAppointmentId: query.excludingAppointmentId,
         });
+      if (query.excludingIds?.length)
+        busyQuery.andWhere('appointment.id NOT IN (:...excludingIds)', {
+          excludingIds: query.excludingIds,
+        });
       const busy = await busyQuery.getMany();
       const clientBusy = query.clientId
-        ? await this.appointments
+        ? await (manager?.getRepository(BarberAppointment) ?? this.appointments)
             .createQueryBuilder('appointment')
             .where(
               'appointment.organization_id = :organizationId AND appointment.client_id = :clientId',
               { organizationId, clientId: query.clientId },
             )
-            .andWhere('appointment.status IN (:...statuses)', {
+            .andWhere(ACTIVE_APPOINTMENT, {
               statuses: ACTIVE_STATUSES,
             })
             .andWhere(
@@ -875,10 +923,10 @@ export class BarberSchedulingService {
     return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
   }
 
-  private async buildAppointment(
+  async buildAppointment(
     manager: import('typeorm').EntityManager,
     organizationId: string,
-    userId: string,
+    userId: string | null,
     input: {
       clientId: string;
       professionalId: string;
@@ -888,6 +936,7 @@ export class BarberSchedulingService {
       notes?: string | null;
     },
     existingId?: string,
+    movingIds: readonly string[] = [],
   ) {
     const service = await manager.getRepository(BarberService).findOne({
       where: { id: input.serviceId, organizationId, isActive: true },
@@ -983,7 +1032,7 @@ export class BarberSchedulingService {
         'appointment.organization_id = :organizationId AND appointment.professional_id = :professionalId',
         { organizationId, professionalId: professional.id },
       )
-      .andWhere('appointment.status IN (:...statuses)', {
+      .andWhere(ACTIVE_APPOINTMENT, {
         statuses: ACTIVE_STATUSES,
       })
       .andWhere(
@@ -991,8 +1040,11 @@ export class BarberSchedulingService {
         { startsAt, endsAt },
       )
       .setParameters({ statuses: ACTIVE_STATUSES });
-    if (existingId)
-      conflicts.andWhere('appointment.id != :existingId', { existingId });
+    const excludedIds = existingId ? [existingId, ...movingIds] : movingIds;
+    if (excludedIds.length)
+      conflicts.andWhere('appointment.id NOT IN (:...excludedIds)', {
+        excludedIds,
+      });
     if (await conflicts.getExists())
       throw new ConflictException(
         'The professional already has an appointment during this period.',
@@ -1004,15 +1056,17 @@ export class BarberSchedulingService {
         'appointment.organization_id = :organizationId AND appointment.client_id = :clientId',
         { organizationId, clientId: client.id },
       )
-      .andWhere('appointment.status IN (:...statuses)', {
+      .andWhere(ACTIVE_APPOINTMENT, {
         statuses: ACTIVE_STATUSES,
       })
       .andWhere(
         'appointment.starts_at < :endsAt AND appointment.ends_at > :startsAt',
         { startsAt, endsAt },
       );
-    if (existingId)
-      clientConflicts.andWhere('appointment.id != :existingId', { existingId });
+    if (excludedIds.length)
+      clientConflicts.andWhere('appointment.id NOT IN (:...excludedIds)', {
+        excludedIds,
+      });
     if (await clientConflicts.getExists())
       throw new ConflictException(
         'The client already has an appointment during this period.',
@@ -1140,26 +1194,51 @@ export class BarberSchedulingService {
       });
     if (query.status) {
       if (
-        !['PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED'].includes(
-          query.status,
-        )
+        ![
+          'PENDING',
+          'CONFIRMED',
+          'COMPLETED',
+          'CANCELLED',
+          'EXPIRED',
+          'NO_SHOW',
+        ].includes(query.status)
       )
         throw new BadRequestException('Appointment status is invalid.');
-      qb.andWhere('appointment.status = :status', { status: query.status });
+      qb.andWhere(`(${EFFECTIVE_STATUS}) = :status`, { status: query.status });
     }
     const financialStatus = `(SELECT CASE
       WHEN t.gross > 0 AND t.gross = t.refunded THEN 'REFUNDED'
       WHEN coalesce(t.due,appointment.price_cents_snapshot) = t.gross-t.refunded THEN 'PAID'
       WHEN t.gross > t.refunded THEN 'PARTIALLY_PAID'
       ELSE 'PENDING' END FROM (${financialAggregate}) t)`;
+    qb.leftJoin(
+      'public_booking_records',
+      'booking_link',
+      "booking_link.organization_id=appointment.organization_id AND booking_link.appointment_id=appointment.id AND booking_link.module_key='barber'",
+    );
+    qb.addSelect('booking_link.item_position', 'booking_position');
+    qb.addSelect(
+      `(SELECT count(*)::int FROM public_booking_records r
+      WHERE r.organization_id=appointment.organization_id AND r.module_key='barber'
+        AND coalesce(r.root_id,r.id)=coalesce(booking_link.root_id,booking_link.id))`,
+      'booking_size',
+    );
     qb.addSelect(financialStatus, 'financial_status');
+    qb.addSelect(EFFECTIVE_STATUS, 'effective_status');
+    qb.addSelect('appointment.ends_at <= statement_timestamp()', 'has_ended');
     if (query.financialStatus)
       qb.andWhere(`${financialStatus} = :financialStatus`, {
         financialStatus: query.financialStatus,
       });
     const { entities: rows, raw } = await qb
       .orderBy('appointment.starts_at', 'ASC')
-      .getRawAndEntities<{ financial_status: string }>();
+      .getRawAndEntities<{
+        financial_status: string;
+        booking_position: number | null;
+        booking_size: number;
+        effective_status: string;
+        has_ended: boolean;
+      }>();
     return Promise.all(
       rows.map(async (item, index) => {
         const canManage =
@@ -1173,7 +1252,12 @@ export class BarberSchedulingService {
               ))));
         return Object.assign(item, {
           canManage,
+          status: raw[index].effective_status,
+          canMarkNoShow:
+            canManage && item.status === 'CONFIRMED' && raw[index].has_ended,
           financialStatus: raw[index].financial_status,
+          bookingPosition: raw[index].booking_position,
+          bookingSize: raw[index].booking_size,
         });
       }),
     );
@@ -1220,6 +1304,7 @@ export class BarberSchedulingService {
     item: BarberAppointment,
     userId: string,
     membership: OrganizationMembership,
+    manager?: EntityManager,
   ) {
     if (this.admin(membership)) return;
     if (!membership.permissions.includes('barber:write'))
@@ -1230,6 +1315,7 @@ export class BarberSchedulingService {
         item.organizationId,
         item.professionalId,
         userId,
+        manager,
       ))
     )
       throw new NotFoundException('Appointment not found.');
@@ -1276,7 +1362,7 @@ export class BarberSchedulingService {
         .getRepository(BarberAppointment)
         .findOne({ where: { id, organizationId } });
       if (!latest) throw new NotFoundException('Appointment not found.');
-      await this.requireAppointmentWrite(latest, userId, membership);
+      await this.requireAppointmentWrite(latest, userId, membership, manager);
       if (!ACTIVE_STATUSES.includes(latest.status))
         throw new ConflictException(
           'Only pending or confirmed appointments may be changed.',
@@ -1296,6 +1382,14 @@ export class BarberSchedulingService {
         id,
       );
       item.status = latest.status;
+      if (latest.bookingPendingUntil) {
+        item.bookingPendingUntil = new Date(
+          Math.min(
+            latest.bookingPendingUntil.getTime(),
+            item.startsAt.getTime(),
+          ),
+        );
+      }
       if (item.serviceId === latest.serviceId)
         item.priceCentsSnapshot = latest.priceCentsSnapshot;
       const rescheduled =
@@ -1326,12 +1420,17 @@ export class BarberSchedulingService {
     userId: string,
     membership: OrganizationMembership,
     status: string,
+    includeReservation = false,
   ) {
+    if (includeReservation && !['CONFIRMED', 'CANCELLED'].includes(status))
+      throw new BadRequestException(
+        'Only confirmation and cancellation support the entire reservation.',
+      );
     const item = await this.findAppointment(organizationId, id);
     await this.requireAppointmentWrite(item, userId, membership);
     const allowed: Record<string, string[]> = {
       PENDING: ['CONFIRMED', 'CANCELLED'],
-      CONFIRMED: ['COMPLETED', 'CANCELLED'],
+      CONFIRMED: ['COMPLETED', 'CANCELLED', 'NO_SHOW'],
     };
     if (!allowed[item.status]?.includes(status))
       throw new ConflictException(
@@ -1343,12 +1442,68 @@ export class BarberSchedulingService {
         .getRepository(BarberAppointment)
         .findOne({ where: { id, organizationId } });
       if (!latest) throw new NotFoundException('Appointment not found.');
-      await this.requireAppointmentWrite(latest, userId, membership);
+      await this.requireAppointmentWrite(latest, userId, membership, manager);
       if (!allowed[latest.status]?.includes(status))
         throw new ConflictException(
           `Appointment cannot transition from ${latest.status} to ${status}.`,
         );
+      if (includeReservation) {
+        const members = await manager
+          .getRepository(BarberAppointment)
+          .createQueryBuilder('appointment')
+          .innerJoin(
+            'public_booking_records',
+            'entry',
+            "entry.organization_id=appointment.organization_id AND entry.appointment_id=appointment.id AND entry.module_key='barber'",
+          )
+          .innerJoin(
+            'public_booking_records',
+            'seed',
+            'seed.organization_id=entry.organization_id AND seed.module_key=entry.module_key AND seed.appointment_id=:id AND coalesce(seed.root_id,seed.id)=coalesce(entry.root_id,entry.id)',
+            { id },
+          )
+          .where('appointment.organization_id=:organizationId', {
+            organizationId,
+          })
+          .andWhere(ACTIVE_APPOINTMENT, { statuses: ACTIVE_STATUSES })
+          .orderBy('entry.item_position', 'ASC')
+          .getMany();
+        for (const member of members)
+          await this.requireAppointmentWrite(
+            member,
+            userId,
+            membership,
+            manager,
+          );
+        for (const member of members) {
+          if (member.status === status) continue;
+          if (!allowed[member.status]?.includes(status))
+            throw new ConflictException(
+              'One service cannot transition to the requested status.',
+            );
+          member.status = status;
+          member.bookingPendingUntil = null;
+          const saved = await manager
+            .getRepository(BarberAppointment)
+            .save(member);
+          await this.notificationEvents.record(manager, saved, status);
+        }
+        if (members.length)
+          return members.find((member) => member.id === id) ?? members[0];
+      }
+      if (status === 'NO_SHOW') {
+        const [{ time }] = await manager.query<{ time: Date }[]>(
+          'SELECT statement_timestamp() AS time',
+        );
+        if (time < latest.endsAt)
+          throw new ConflictException(
+            'An absence can only be recorded after the scheduled end.',
+          );
+        latest.noShowAt = time;
+        latest.noShowByUserId = userId;
+      }
       latest.status = status;
+      latest.bookingPendingUntil = null;
       const saved = await manager.getRepository(BarberAppointment).save(latest);
       await this.notificationEvents.record(manager, saved, status);
       return saved;
@@ -1389,7 +1544,7 @@ export class BarberSchedulingService {
           { start, end },
         );
       this.restrictAppointmentQuery(query, readableProfessionalIds);
-      if (status) query.andWhere('appointment.status = :status', { status });
+      if (status) query.andWhere(`(${EFFECTIVE_STATUS}) = :status`, { status });
       return query.getCount();
     };
     const upcomingQuery = this.appointments
@@ -1398,25 +1553,35 @@ export class BarberSchedulingService {
         organizationId,
       })
       .andWhere('appointment.starts_at > :end', { end })
-      .andWhere('appointment.status != :cancelled', { cancelled: 'CANCELLED' })
+      .andWhere(ACTIVE_APPOINTMENT, { statuses: ACTIVE_STATUSES })
       .orderBy('appointment.starts_at', 'ASC')
       .take(8);
     this.restrictAppointmentQuery(upcomingQuery, readableProfessionalIds);
-    const [today, upcoming, pending, confirmed, completed, cancelled] =
-      await Promise.all([
-        countToday(),
-        upcomingQuery.getMany(),
-        countToday('PENDING'),
-        countToday('CONFIRMED'),
-        countToday('COMPLETED'),
-        countToday('CANCELLED'),
-      ]);
+    const [
+      today,
+      upcoming,
+      pending,
+      confirmed,
+      completed,
+      cancelled,
+      expired,
+      noShow,
+    ] = await Promise.all([
+      countToday(),
+      upcomingQuery.getMany(),
+      countToday('PENDING'),
+      countToday('CONFIRMED'),
+      countToday('COMPLETED'),
+      countToday('CANCELLED'),
+      countToday('EXPIRED'),
+      countToday('NO_SHOW'),
+    ]);
     return {
       date: local.date,
       timeZone,
       today,
       upcoming,
-      counts: { pending, confirmed, completed, cancelled },
+      counts: { pending, confirmed, completed, cancelled, expired, noShow },
     };
   }
 }

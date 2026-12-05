@@ -35,12 +35,15 @@ type Operations = {
   counts: Record<
     | "created"
     | "appointments"
+    | "reservations"
     | "pending"
     | "confirmed"
     | "completed"
-    | "cancelled",
+    | "cancelled"
+    | "expired"
+    | "noShow",
     number
-  >;
+  > & { expectedCents?: string };
   clients: Record<"served" | "visits" | "recurring" | "new", number>;
   services: Count[];
   serviceReceipts: Receipt[];
@@ -68,11 +71,14 @@ const periodOptions = {
 };
 const counts = {
   created: "Criados",
-  appointments: "Marcados para o período",
+  appointments: "Serviços agendados",
+  reservations: "Reservas",
   pending: "Pendentes",
   confirmed: "Confirmados",
   completed: "Concluídos",
   cancelled: "Cancelados",
+  expired: "Expirados",
+  noShow: "Faltas",
 } as const;
 const clients = {
   new: "Novos registos",
@@ -357,6 +363,14 @@ function OperationsReport({
   current: Operations;
   previous: Operations | null;
 }) {
+  const knownOutcomes = current.counts.completed + current.counts.noShow;
+  const absenceRate =
+    knownOutcomes > 0
+      ? new Intl.NumberFormat("pt-PT", {
+          style: "percent",
+          maximumFractionDigits: 1,
+        }).format(current.counts.noShow / knownOutcomes)
+      : null;
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <section
@@ -366,7 +380,7 @@ function OperationsReport({
         <h2 className="text-lg font-semibold">Agendamentos</h2>
         <dl className="grid grid-cols-2 gap-3">
           {Object.entries(counts).map(([key, label]) => {
-            const metric = key as keyof Operations["counts"];
+            const metric = key as keyof typeof counts;
             return (
               <div key={key}>
                 <dt className="text-sm text-muted-foreground">{label}</dt>
@@ -382,6 +396,17 @@ function OperationsReport({
             );
           })}
         </dl>
+        {absenceRate && (
+          <p className="text-sm">
+            Taxa de faltas {absenceRate} entre serviços concluídos e faltas
+            registadas.
+          </p>
+        )}
+        {current.counts.expectedCents !== undefined && (
+          <p className="text-sm">
+            Valor previsto {money(current.counts.expectedCents, "EUR")}
+          </p>
+        )}
         {current.hours.length > 0 && (
           <details>
             <summary>Procura por hora</summary>

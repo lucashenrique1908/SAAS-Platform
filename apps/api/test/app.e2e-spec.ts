@@ -1,5 +1,15 @@
+import { AddPublicBookingProfessionalChoice1765400000000 } from '../src/database/migrations/1765400000000-AddPublicBookingProfessionalChoice.js';
+import { AddPublicBookingSocialLinks1765300000000 } from '../src/database/migrations/1765300000000-AddPublicBookingSocialLinks.js';
+import { CreatePublicBookingVerification1765200000000 } from '../src/database/migrations/1765200000000-CreatePublicBookingVerification.js';
+import { SimulatedPublicBookingVerificationProvider } from '../src/public-booking/public-booking-identity.service.js';
+import { normalizeBookingPhone } from '../src/public-booking/public-booking.service.js';
+import { GroupPublicBookingRecords1765100000000 } from '../src/database/migrations/1765100000000-GroupPublicBookingRecords.js';
+import { AddBarberBookingLifecycle1765000000000 } from '../src/database/migrations/1765000000000-AddBarberBookingLifecycle.js';
+import { AddPublicBookingActionLeadTimes1764900000000 } from '../src/database/migrations/1764900000000-AddPublicBookingActionLeadTimes.js';
+import { BarberBookingExpiryService } from '../src/barber/barber-booking-expiry.service.js';
+import { CreatePublicBooking1764800000000 } from '../src/database/migrations/1764800000000-CreatePublicBooking.js';
 import { CreateEnterpriseFinance1764700000000 } from '../src/database/migrations/1764700000000-CreateEnterpriseFinance.js';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { CreateBarberPayments1764500000000 } from '../src/database/migrations/1764500000000-CreateBarberPayments.js';
 import { CreateBarberNotificationSettings1764000000000 } from '../src/database/migrations/1764000000000-CreateBarberNotificationSettings.js';
 import { CreateBarberNotificationQueue1764100000000 } from '../src/database/migrations/1764100000000-CreateBarberNotificationQueue.js';
@@ -33,6 +43,11 @@ const testDatabase = {
   username: 'saas_test',
 } as const;
 
+function traceE2ESetup(stage: string) {
+  if (process.env.E2E_TRACE_SETUP === 'true')
+    console.info(`[E2E setup ${new Date().toISOString()}] ${stage}`);
+}
+
 async function verifyTestDatabase() {
   if (process.env.NODE_ENV !== 'test') {
     throw new Error('E2E requires NODE_ENV=test.');
@@ -54,8 +69,13 @@ async function verifyTestDatabase() {
   const probe = new DataSource({
     ...testDatabase,
     password: config.POSTGRES_PASSWORD,
-    extra: { options: '-c default_transaction_read_only=on' },
+    connectTimeoutMS: 5_000,
+    extra: {
+      options: '-c default_transaction_read_only=on',
+      query_timeout: 5_000,
+    },
   });
+  traceE2ESetup('read-only database connection');
   await probe.initialize();
   try {
     await expect(
@@ -63,6 +83,7 @@ async function verifyTestDatabase() {
     ).resolves.toEqual([
       { db: testDatabase.database, usr: testDatabase.username },
     ]);
+    traceE2ESetup('read-only database identity confirmed');
   } finally {
     await probe.destroy();
   }
@@ -112,10 +133,17 @@ describe('Authentication and authorization (e2e)', () => {
 
   beforeAll(async () => {
     await verifyTestDatabase();
+    vi.stubEnv('PUBLIC_BOOKING_SIMULATOR', 'true');
+    vi.stubEnv('FRONTEND_BASE_URL', trustedOrigin);
+    vi.stubEnv(
+      'PUBLIC_BOOKING_VERIFICATION_KEY',
+      randomBytes(32).toString('hex'),
+    );
     vi.stubEnv(
       'BARBER_RESEND_WEBHOOK_SECRET',
       `whsec_${webhookSigningKey.toString('base64')}`,
     );
+    traceE2ESetup('Nest module compilation');
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
@@ -125,6 +153,7 @@ describe('Authentication and authorization (e2e)', () => {
       .useValue(barberProvider)
       .compile();
 
+    traceE2ESetup('Nest module compiled');
     app = moduleFixture.createNestApplication({ rawBody: true });
     app.use(cookieParser());
     app.useGlobalPipes(
@@ -147,8 +176,13 @@ describe('Authentication and authorization (e2e)', () => {
         'SELECT current_database() AS db,current_user AS usr',
       ),
     ).toEqual([{ db: 'saas_auth_test', usr: 'saas_test' }]);
+    traceE2ESetup('test datasource identity confirmed and migrations starting');
     await dataSource.runMigrations();
+    traceE2ESetup(
+      'migrations completed and application initialization starting',
+    );
     await app.init();
+    traceE2ESetup('application initialized');
   });
 
   beforeEach(async () => {
@@ -565,11 +599,446 @@ describe('Authentication and authorization (e2e)', () => {
     expect(external.body.rows).toEqual([]);
   });
 
+  it('publishes an isolated public booking flow with normalized quotas and token management', async () => {
+    const owner = await createVerifiedUser('public-booking-owner@example.test');
+    const profile = (await owner.get('/auth/me').expect(200)).body;
+    const org = profile.memberships[0].organizationId as string;
+    const slug = profile.memberships[0].organizationSlug as string;
+    const settings = `/organizations/${slug}/public-booking/barber`;
+    const base = `/public-booking/${slug}/barber`;
+    const visitor = request(app.getHttpServer());
+    await visitor.get(base).expect(404);
+    await withCsrf(owner.patch(`/organizations/${slug}/modules`))
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    expect((await owner.get(settings).expect(200)).body.page.enabled).toBe(
+      false,
+    );
+    const [resources] = await dataSource.query<
+      { professionalId: string; serviceId: string }[]
+    >(
+      `WITH professional AS (
+        INSERT INTO barber_professionals(organization_id,display_name) VALUES($1,'Profissional público') RETURNING id
+      ), service AS (
+        INSERT INTO barber_services(organization_id,name,price_cents,duration_minutes)
+          VALUES($1,'Serviço público',1500,30) RETURNING id
+      ), association AS (
+        INSERT INTO barber_professional_services(organization_id,professional_id,service_id)
+          SELECT $1,professional.id,service.id FROM professional CROSS JOIN service RETURNING 1
+      )
+      SELECT professional.id AS "professionalId",service.id AS "serviceId" FROM professional CROSS JOIN service`,
+      [org],
+    );
+    const [secondary] = await dataSource.query<
+      { professionalId: string; serviceId: string }[]
+    >(
+      `
+      WITH professional AS (
+        INSERT INTO barber_professionals(organization_id,display_name) VALUES($1,'Segundo profissional') RETURNING id
+      ), service AS (
+        INSERT INTO barber_services(organization_id,name,price_cents,duration_minutes)
+          VALUES($1,'Tratamento adicional',2000,60) RETURNING id
+      ), association AS (
+        INSERT INTO barber_professional_services(organization_id,professional_id,service_id)
+          SELECT $1,professional.id,service.id FROM professional CROSS JOIN service RETURNING 1
+      )
+      SELECT professional.id AS "professionalId",service.id AS "serviceId" FROM professional CROSS JOIN service
+    `,
+      [org],
+    );
+    await dataSource.query(
+      `INSERT INTO barber_working_hours(organization_id,professional_id,weekday,start_time,end_time)
+       SELECT $1,resource,weekday,'09:00','18:00' FROM generate_series(0,6) weekday
+       CROSS JOIN (VALUES (NULL::uuid),($2::uuid),($3::uuid)) AS resources(resource)`,
+      [org, resources.professionalId, secondary.professionalId],
+    );
+    await dataSource.query(
+      'INSERT INTO barber_notification_settings(organization_id,enabled,require_client_email,event_types) VALUES($1,true,true,$2)',
+      [
+        org,
+        [
+          'CUSTOMER_CREATED',
+          'CUSTOMER_CONFIRMED',
+          'CUSTOMER_CANCELLED',
+          'CUSTOMER_RESCHEDULED',
+          'CUSTOMER_EXPIRED',
+        ],
+      ],
+    );
+    await visitor.get(base).expect(404);
+    await visitor.get(settings).expect(401);
+    const policy = {
+      enabled: true,
+      confirmation: 'AUTO',
+      minLeadMinutes: 0,
+      maxLeadDays: 30,
+      serviceIds: [resources.serviceId, secondary.serviceId],
+      professionalIds: [resources.professionalId, secondary.professionalId],
+      showEmail: false,
+      allowCancel: true,
+      allowReschedule: true,
+      displayName: 'Agenda pública',
+      description: '',
+      contact: '',
+      logoUrl: '',
+      accentColor: '#1D4ED8',
+      confirmationMessage: '',
+      socialLinks: [
+        { label: 'Rede da empresa', url: 'https://social.example.test/barber' },
+      ],
+    };
+    await withCsrf(owner.put(settings)).send(policy).expect(200);
+    const catalog = await visitor.get(base).expect(200);
+    expect(catalog.body.socialLinks).toEqual(policy.socialLinks);
+    expect(catalog.body.services).toEqual([
+      expect.objectContaining({
+        id: resources.serviceId,
+        priceCents: 1500,
+        durationMinutes: 30,
+      }),
+      expect.objectContaining({
+        id: secondary.serviceId,
+        priceCents: 2000,
+        durationMinutes: 60,
+      }),
+    ]);
+    const date = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const otherDate = new Date(Date.now() + 2 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const availability = await visitor
+      .get(base + '/availability')
+      .query({ ...resources, date })
+      .expect(200);
+    expect(availability.body).toContainEqual(
+      expect.objectContaining({ startTime: '10:00' }),
+    );
+    const emailFor = (phone: string) =>
+      `public-booking+${normalizeBookingPhone(phone).slice(1)}@example.test`;
+    const flows = new Map<string, string>();
+    const simulator = app.get(SimulatedPublicBookingVerificationProvider);
+    for (const phone of ['+351910000002', '+351910000003', '+351910000010']) {
+      const email = emailFor(phone);
+      const issued = await withCsrf(visitor.post(base + '/verification/start'))
+        .send({ phone, email })
+        .expect(201);
+      const flow = issued.body.flow as string;
+      expect(issued.body).toEqual({ flow, expiresInSeconds: 300 });
+      for (const [channel, recipient] of [
+        ['phone', phone],
+        ['email', email],
+      ] as const) {
+        const code = simulator.takeDelivery(channel, recipient);
+        expect(code).toMatch(/^\d{6}$/);
+        await withCsrf(visitor.post(base + '/verification/verify'))
+          .send({ flow, channel, code })
+          .expect(201);
+        if (phone === '+351910000002')
+          await withCsrf(visitor.post(base + '/verification/verify'))
+            .send({ flow, channel, code })
+            .expect(400);
+      }
+      flows.set(phone, flow);
+    }
+    const book = (phone: string, startTime: string, day = date) => ({
+      ...resources,
+      date: day,
+      startTime,
+      name: 'Cliente sintético',
+      phone,
+      email: `  ${emailFor(phone).toUpperCase()}  `,
+      verificationFlow: flows.get(normalizeBookingPhone(phone)),
+      requestKey: randomUUID(),
+    });
+    const first = book('910 000 002', '10:00');
+    await visitor
+      .post(base + '/appointments')
+      .send(first)
+      .expect(403);
+    await withCsrf(visitor.post(base + '/appointments'))
+      .send({ ...first, priceCents: 1 })
+      .expect(400);
+    await withCsrf(visitor.post(base + '/appointments'))
+      .send({ ...first, email: undefined })
+      .expect(400);
+    const second = book('+351 910 000 002', '11:00');
+    const third = book('00351-910-000-002', '12:00');
+    const responses = await Promise.all(
+      [first, second, third].map((body) =>
+        withCsrf(visitor.post(base + '/appointments')).send(body),
+      ),
+    );
+    expect(responses.map((item) => item.status).sort((a, b) => a - b)).toEqual([
+      201, 201, 409,
+    ]);
+    const acceptedIndex = responses.findIndex((item) => item.status === 201);
+    const accepted = responses[acceptedIndex].body as {
+      token: string;
+      status: string;
+    };
+    expect(accepted.status).toBe('CONFIRMED');
+    expect(
+      typeof accepted.token === 'string' && accepted.token.length === 43,
+    ).toBe(true);
+    const replay = await withCsrf(visitor.post(base + '/appointments'))
+      .send([first, second, third][acceptedIndex])
+      .expect(201);
+    expect('token' in replay.body).toBe(false);
+    const rows = await dataSource.query<{ count: number }[]>(
+      `SELECT count(*)::int AS count FROM barber_appointments WHERE organization_id=$1
+        AND created_by_user_id IS NULL AND client_email_snapshot='public-booking+351910000002@example.test' AND price_cents_snapshot=1500`,
+      [org],
+    );
+    expect(rows[0].count).toBe(2);
+    const [payments] = await dataSource.query<{ count: number }[]>(
+      'SELECT count(*)::int AS count FROM barber_payment_movements WHERE organization_id=$1',
+      [org],
+    );
+    expect(payments.count).toBe(0);
+    const reservedSlot = [first, second, third][acceptedIndex].startTime;
+    await withCsrf(visitor.post(base + '/appointments'))
+      .send(book('+351910000010', reservedSlot))
+      .expect(409);
+    await withCsrf(visitor.post(base + '/manage'))
+      .send({ token: accepted.token, appointmentId: randomUUID() })
+      .expect(400);
+    await withCsrf(visitor.post(base + '/manage'))
+      .send({ token: 'A'.repeat(43) })
+      .expect(404);
+    await withCsrf(visitor.post('/public-booking/missing-tenant/barber/manage'))
+      .send({ token: accepted.token })
+      .expect(404);
+    await withCsrf(visitor.post(base + '/cancel'))
+      .send({ token: accepted.token })
+      .expect(201);
+    await withCsrf(visitor.post(base + '/manage'))
+      .send({ token: accepted.token })
+      .expect(404);
+    const replacement = await withCsrf(visitor.post(base + '/appointments'))
+      .send(book('+351910000002', '13:00'))
+      .expect(201);
+    let replacementToken = replacement.body.token as string;
+    const moved = await withCsrf(visitor.post(base + '/reschedule'))
+      .send({
+        token: replacementToken,
+        ...resources,
+        date: otherDate,
+        startTime: '11:00',
+      })
+      .expect(201);
+    expect(moved.body.date).toBe(otherDate);
+    const reference = replacement.body.reference as string;
+    const email = emailFor('910000002');
+    const missing = await withCsrf(visitor.post(base + '/recover'))
+      .send({ reference: randomUUID(), email })
+      .expect(201);
+    const recovered = await withCsrf(visitor.post(base + '/recover'))
+      .send({ reference, email })
+      .expect(201);
+    expect(recovered.body).toEqual(missing.body);
+    const newLink = simulator.takeDelivery('recovery', email);
+    expect(newLink).toBeTruthy();
+    await withCsrf(visitor.post(base + '/manage'))
+      .send({ token: replacementToken })
+      .expect(404);
+    replacementToken = new URL(newLink!).hash.slice('#gerir='.length);
+    await withCsrf(visitor.post(base + '/manage'))
+      .send({ token: replacementToken })
+      .expect(201);
+    await withCsrf(owner.put(settings))
+      .send({ ...policy, confirmation: 'MANUAL' })
+      .expect(200);
+    const pending = await withCsrf(visitor.post(base + '/appointments'))
+      .send(book('910000002', '14:00', otherDate))
+      .expect(201);
+    expect(pending.body.status).toBe('PENDING');
+    const pendingToken = pending.body.token as string;
+    await dataSource.query(
+      "UPDATE public_booking_records SET expires_at=now()-interval '1 minute' WHERE organization_id=$1 AND token_hash=$2",
+      [org, createHash('sha256').update(pendingToken).digest('hex')],
+    );
+    await withCsrf(visitor.post(base + '/manage'))
+      .send({ token: pendingToken })
+      .expect(404);
+    const [{ id: pendingId, holdMinutes }] = await dataSource.query<
+      { id: string; holdMinutes: number }[]
+    >(
+      `SELECT a.id, extract(epoch FROM (a.booking_pending_until - a.created_at))::float8 / 60 AS "holdMinutes"
+       FROM barber_appointments a JOIN public_booking_records b
+         ON b.organization_id = a.organization_id AND b.appointment_id = a.id
+       WHERE a.organization_id = $1 AND b.token_hash = $2`,
+      [org, createHash('sha256').update(pendingToken).digest('hex')],
+    );
+    expect(holdMinutes).toBeGreaterThan(29);
+    expect(holdMinutes).toBeLessThan(31);
+    await dataSource.query(
+      "UPDATE barber_appointments SET booking_pending_until=now()-interval '1 second' WHERE organization_id=$1 AND id=$2",
+      [org, pendingId],
+    );
+    const freed = await visitor
+      .get(base + '/availability')
+      .query({ ...resources, date: otherDate })
+      .expect(200);
+    expect(freed.body).toContainEqual(
+      expect.objectContaining({ startTime: '14:00' }),
+    );
+    await Promise.all([
+      app.get(BarberBookingExpiryService).sweep(),
+      app.get(BarberBookingExpiryService).sweep(),
+    ]);
+    const [expired] = await dataSource.query<
+      { status: string; notices: number }[]
+    >(
+      `SELECT a.status, (SELECT count(*)::int FROM barber_notifications
+        WHERE organization_id=a.organization_id AND appointment_id=a.id AND event_type='CUSTOMER_EXPIRED') AS notices
+       FROM barber_appointments a WHERE organization_id=$1 AND id=$2`,
+      [org, pendingId],
+    );
+    expect(expired).toEqual({ status: 'EXPIRED', notices: 1 });
+    await withCsrf(
+      owner.patch(
+        `/organizations/${slug}/barber/appointments/${pendingId}/status`,
+      ),
+    )
+      .send({ status: 'CONFIRMED' })
+      .expect(409);
+    const suggestions = await withCsrf(visitor.post(base + '/combinations'))
+      .send({ date: otherDate, items: [resources, secondary] })
+      .expect(201);
+    expect(suggestions.body[0]).toMatchObject({
+      elapsedMinutes: 90,
+      waitMinutes: 0,
+      priceCents: 3500,
+      items: [
+        expect.objectContaining(resources),
+        expect.objectContaining(secondary),
+      ],
+    });
+    const combined = await withCsrf(visitor.post(base + '/appointments'))
+      .send({
+        ...book('910000002', '14:00', otherDate),
+        additionalItems: [
+          { ...secondary, date: otherDate, startTime: '14:30' },
+        ],
+      })
+      .expect(201);
+    expect(combined.body.items).toHaveLength(2);
+    expect(combined.body.priceCents).toBe(3500);
+    const groupToken = combined.body.token as string;
+    const partial = await withCsrf(visitor.post(base + '/cancel'))
+      .send({ token: groupToken, itemId: combined.body.items[0].id })
+      .expect(201);
+    expect(
+      partial.body.items.map((item: { status: string }) => item.status),
+    ).toEqual(['CANCELLED', 'PENDING']);
+    await withCsrf(visitor.post(base + '/manage'))
+      .send({ token: groupToken })
+      .expect(201);
+    const crossDate = new Date(Date.now() + 3 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const crossHash = createHash('sha256')
+      .update(org + ':+351910000003')
+      .digest('hex');
+    await dataSource.query(
+      `INSERT INTO public_booking_pages
+       (organization_id,module_key,min_lead_minutes,max_lead_days,service_ids,professional_ids,
+        display_name,description,contact,logo_url,accent_color,confirmation_message)
+       VALUES($1,'developer',0,30,'{}','{}','','','','','#1D4ED8','')`,
+      [org],
+    );
+    await dataSource.query(
+      `INSERT INTO public_booking_records (organization_id,module_key,appointment_id,phone_hash,local_day,
+        status,token_hash,request_key,request_hash,expires_at)
+       SELECT $1,'developer',gen_random_uuid(),$2,$3,'PENDING',token,gen_random_uuid(),token,now()+interval '3 days'
+       FROM unnest($4::text[]) token`,
+      [
+        org,
+        crossHash,
+        crossDate,
+        [randomBytes(32).toString('hex'), randomBytes(32).toString('hex')],
+      ],
+    );
+    await withCsrf(visitor.post(base + '/appointments'))
+      .send(book('910000003', '16:00', crossDate))
+      .expect(409);
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 13; attempt++) {
+      const rejected = await withCsrf(
+        visitor.post(base + '/appointments'),
+      ).send({});
+      statuses.push(rejected.status);
+      if (rejected.status === 429) break;
+    }
+    expect(statuses.at(-1)).toBe(429);
+    expect(barberProvider.send).not.toHaveBeenCalled();
+    const [confirmed] = await dataSource.query<
+      { id: string; clientId: string }[]
+    >(
+      `SELECT a.id, a.client_id AS "clientId" FROM barber_appointments a
+       JOIN public_booking_records b ON b.organization_id = a.organization_id AND b.appointment_id = a.id
+       WHERE a.organization_id = $1 AND b.token_hash = $2`,
+      [org, createHash('sha256').update(replacementToken).digest('hex')],
+    );
+    const orgAgenda = `/organizations/${slug}/barber/appointments`;
+    await withCsrf(owner.patch(`${orgAgenda}/${confirmed.id}/status`))
+      .send({ status: 'NO_SHOW' })
+      .expect(409);
+    await dataSource.query(
+      `UPDATE barber_appointments SET starts_at=now()-interval '2 hours', ends_at=now()-interval '1 hour'
+       WHERE organization_id=$1 AND id=$2`,
+      [org, confirmed.id],
+    );
+    const absence = await withCsrf(
+      owner.patch(`${orgAgenda}/${confirmed.id}/status`),
+    )
+      .send({ status: 'NO_SHOW' })
+      .expect(200);
+    expect(absence.body).toMatchObject({
+      status: 'NO_SHOW',
+      noShowByUserId: profile.id,
+    });
+    expect(absence.body.noShowAt).toBeTruthy();
+    const history = await owner
+      .get(orgAgenda)
+      .query({ status: 'NO_SHOW', clientId: confirmed.clientId })
+      .expect(200);
+    expect(history.body).toEqual([
+      expect.objectContaining({ id: confirmed.id, status: 'NO_SHOW' }),
+    ]);
+    const [postLifecyclePayments] = await dataSource.query<{ count: number }[]>(
+      'SELECT count(*)::int AS count FROM barber_payment_movements WHERE organization_id=$1',
+      [org],
+    );
+    expect(postLifecyclePayments.count).toBe(0);
+    await withCsrf(owner.put(settings))
+      .send({ ...policy, enabled: false })
+      .expect(200);
+    await visitor.get(base).expect(404);
+  });
+
   it('rolls back and reapplies the empty Barber payments migration transactionally', async () => {
     const migration = new CreateBarberPayments1764500000000();
     const runner = dataSource.createQueryRunner();
     await runner.startTransaction();
     try {
+      const bookingMigration = new CreatePublicBooking1764800000000();
+      const policiesMigration =
+        new AddPublicBookingActionLeadTimes1764900000000();
+      const lifecycleMigration = new AddBarberBookingLifecycle1765000000000();
+      const groupMigration = new GroupPublicBookingRecords1765100000000();
+      const identityMigration =
+        new CreatePublicBookingVerification1765200000000();
+      const socialMigration = new AddPublicBookingSocialLinks1765300000000();
+      const professionalMigration =
+        new AddPublicBookingProfessionalChoice1765400000000();
+      await professionalMigration.down(runner);
+      await socialMigration.down(runner);
+      await identityMigration.down(runner);
+      await groupMigration.down(runner);
+      await lifecycleMigration.down(runner);
+      await policiesMigration.down(runner);
+      await bookingMigration.down(runner);
       const financeMigration = new CreateEnterpriseFinance1764700000000();
       await financeMigration.down(runner);
       await migration.down(runner);
@@ -579,6 +1048,17 @@ describe('Authentication and authorization (e2e)', () => {
       expect(await runner.hasTable('barber_payment_methods')).toBe(true);
       await financeMigration.up(runner);
       expect(await runner.hasTable('finance_entries')).toBe(true);
+      await bookingMigration.up(runner);
+      await policiesMigration.up(runner);
+      await lifecycleMigration.up(runner);
+      await groupMigration.up(runner);
+      await identityMigration.up(runner);
+      await socialMigration.up(runner);
+      await professionalMigration.up(runner);
+      expect(
+        await runner.hasColumn('barber_appointments', 'booking_pending_until'),
+      ).toBe(true);
+      expect(await runner.hasTable('public_booking_records')).toBe(true);
     } finally {
       await runner.rollbackTransaction();
       await runner.release();

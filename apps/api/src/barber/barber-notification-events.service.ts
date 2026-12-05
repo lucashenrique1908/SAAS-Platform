@@ -61,10 +61,13 @@ export class BarberNotificationEventsService {
          concat('reminder:', $2::uuid, ':', extract(epoch from $5::timestamptz), ':', $6::text, ':', e.type, ':', r.minutes),
          $5::timestamptz - make_interval(mins => r.minutes), $5
        FROM barber_notification_settings s
+       JOIN barber_appointments a ON a.organization_id = s.organization_id AND a.id = $2
        CROSS JOIN LATERAL unnest(s.reminder_minutes) r(minutes)
        CROSS JOIN LATERAL (VALUES ('CUSTOMER_' || $6::text || '_REMINDER'), ('PROFESSIONAL_REMINDER')) e(type)
        WHERE s.organization_id = $1 AND s.enabled AND e.type = ANY(s.event_types)
          AND $5::timestamptz - make_interval(mins => r.minutes) > now()
+         AND (a.booking_pending_until IS NULL
+           OR $5::timestamptz - make_interval(mins => r.minutes) < a.booking_pending_until)
        ON CONFLICT (event_key) DO UPDATE SET
          status='QUEUED', client_id=EXCLUDED.client_id, professional_id=EXCLUDED.professional_id,
          reason=NULL, updated_at=now()

@@ -186,8 +186,8 @@ export class BarberAvailabilityException {
 export class BarberAppointment {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ name: 'organization_id', type: 'uuid' }) organizationId!: string;
-  @Column({ name: 'created_by_user_id', type: 'uuid' })
-  createdByUserId!: string;
+  @Column({ name: 'created_by_user_id', type: 'uuid', nullable: true })
+  createdByUserId!: string | null;
   @Column({ name: 'professional_id', type: 'uuid', nullable: true })
   professionalId!: string | null;
   @Column({ name: 'client_id', type: 'uuid', nullable: true })
@@ -197,6 +197,16 @@ export class BarberAppointment {
   @Column({ name: 'starts_at', type: 'timestamptz' }) startsAt!: Date;
   @Column({ name: 'ends_at', type: 'timestamptz' }) endsAt!: Date;
   @Column({ type: 'varchar', length: 16, default: 'PENDING' }) status!: string;
+  @Column({
+    name: 'booking_pending_until',
+    type: 'timestamptz',
+    nullable: true,
+  })
+  bookingPendingUntil!: Date | null;
+  @Column({ name: 'no_show_at', type: 'timestamptz', nullable: true })
+  noShowAt!: Date | null;
+  @Column({ name: 'no_show_by_user_id', type: 'uuid', nullable: true })
+  noShowByUserId!: string | null;
   @Column({ type: 'text', nullable: true }) notes!: string | null;
   @Column({ name: 'service_name_snapshot', type: 'varchar', length: 160 })
   serviceNameSnapshot!: string;

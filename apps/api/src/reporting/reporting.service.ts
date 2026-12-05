@@ -33,15 +33,24 @@ export class BarberReportingSource {
         SELECT $2::date::timestamp AT TIME ZONE $4 AS starts,
                ($3::date + 1)::timestamp AT TIME ZONE $4 AS ends
       ), appointments AS (
-        SELECT a.*, a.starts_at AT TIME ZONE $4 AS local_start
+        SELECT a.*, a.starts_at AT TIME ZONE $4 AS local_start,
+          coalesce(r.root_id,r.id) AS public_reservation_id,
+          CASE WHEN a.status = 'PENDING' AND a.booking_pending_until <= statement_timestamp()
+            THEN 'EXPIRED' ELSE a.status END AS effective_status
         FROM barber_appointments a CROSS JOIN bounds b
+        LEFT JOIN public_booking_records r ON r.organization_id=a.organization_id
+          AND r.module_key='barber' AND r.appointment_id=a.id
         WHERE a.organization_id=$1 AND a.starts_at>=b.starts AND a.starts_at<b.ends
       ), booked AS (
         SELECT count(*)::int AS created FROM barber_appointments a CROSS JOIN bounds b
         WHERE a.organization_id=$1 AND a.created_at>=b.starts AND a.created_at<b.ends
       ), states AS (
         SELECT count(*)::int AS appointments,
-          count(*) FILTER(WHERE status='PENDING')::int AS pending,
+          (count(DISTINCT public_reservation_id) + count(*) FILTER(WHERE public_reservation_id IS NULL))::int AS reservations,
+          coalesce(sum(price_cents_snapshot) FILTER(WHERE effective_status IN ('PENDING','CONFIRMED','COMPLETED')),0)::text AS "expectedCents",
+          count(*) FILTER(WHERE effective_status='PENDING')::int AS pending,
+          count(*) FILTER(WHERE effective_status='EXPIRED')::int AS expired,
+          count(*) FILTER(WHERE status='NO_SHOW')::int AS "noShow",
           count(*) FILTER(WHERE status='CONFIRMED')::int AS confirmed,
           count(*) FILTER(WHERE status='COMPLETED')::int AS completed,
           count(*) FILTER(WHERE status='CANCELLED')::int AS cancelled
@@ -52,7 +61,8 @@ export class BarberReportingSource {
         WHERE m.organization_id=$1 AND m.effective_at>=b.starts AND m.effective_at<b.ends
       ), services AS (
         SELECT service_name_snapshot AS name, count(*)::int AS demand,
-          count(*) FILTER(WHERE status='COMPLETED')::int AS completed
+          count(*) FILTER(WHERE status='COMPLETED')::int AS completed,
+          count(*) FILTER(WHERE status='NO_SHOW')::int AS "noShow"
         FROM appointments GROUP BY 1 ORDER BY completed DESC,demand DESC,name LIMIT 20
       ), service_receipts AS (
         SELECT a.service_name_snapshot AS name,m.currency,
@@ -65,7 +75,8 @@ export class BarberReportingSource {
       ), professional_work AS (
         SELECT professional_name_snapshot AS name,count(*)::int AS scheduled,
           count(*) FILTER(WHERE status='COMPLETED')::int AS completed,
-          count(*) FILTER(WHERE status='CANCELLED')::int AS cancelled
+          count(*) FILTER(WHERE status='CANCELLED')::int AS cancelled,
+          count(*) FILTER(WHERE status='NO_SHOW')::int AS "noShow"
         FROM appointments GROUP BY 1 ORDER BY completed DESC,name LIMIT 20
       ), professional_receipts AS (
         SELECT a.professional_name_snapshot AS name,m.currency,

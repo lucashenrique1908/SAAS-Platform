@@ -249,8 +249,15 @@ export class BarberPaymentsService {
           );
         method = original;
       } else {
-        if (appointment.status === 'CANCELLED')
-          throw new ConflictException('A marcação foi cancelada.');
+        if (
+          ['CANCELLED', 'EXPIRED', 'NO_SHOW'].includes(appointment.status) ||
+          (appointment.status === 'PENDING' &&
+            appointment.bookingPendingUntil &&
+            appointment.bookingPendingUntil.getTime() <= Date.now())
+        )
+          throw new ConflictException(
+            'A marcação está indisponível para novos recebimentos.',
+          );
         if (input.amountCents > totals.balanceCents)
           throw new ConflictException('O valor excede o saldo.');
         if (!Number.isSafeInteger(totals.grossCents + input.amountCents))
