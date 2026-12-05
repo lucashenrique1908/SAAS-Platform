@@ -6,5 +6,5 @@ export default async function DeveloperProfilePage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  return <DeveloperProfileEditor slug={slug} />;
+  return <DeveloperProfileEditor key={slug} slug={slug} />;
 }

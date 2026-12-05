@@ -16,6 +16,12 @@ type Profile = {
   linkedinUrl: string | null;
   websiteUrl: string | null;
   isPublic: boolean;
+  shareId: string | null;
+  recruitmentContact: boolean;
+  careerGoal: string | null;
+  portfolioContactEmail: string | null;
+  portfolioAccent: string | null;
+  portfolioSections: string[];
   publicFields: string[];
   photoFileId: string | null;
 };
@@ -27,6 +33,7 @@ const publicFieldOptions = [
   ["yearsExperience", "Years of experience"],
   ["availability", "Availability"],
   ["links", "Professional links"],
+  ["contact", "Portfolio contact email"],
   ["photo", "Profile photograph"],
   ["skills", "Skills and languages"],
   ["experience", "Professional experience"],
@@ -43,7 +50,18 @@ const fields = [
   ["githubUrl", "GitHub URL"],
   ["linkedinUrl", "LinkedIn URL"],
   ["websiteUrl", "Personal website"],
+  ["careerGoal", "Career goal"],
+  ["portfolioContactEmail", "Portfolio contact email"],
+  ["portfolioAccent", "Portfolio accent (hex color)"],
 ] as const;
+
+const defaultSections = [
+  "skills",
+  "experience",
+  "projects",
+  "education",
+  "certifications",
+];
 
 export function DeveloperProfileEditor({ slug }: { slug: string }) {
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -57,9 +75,14 @@ export function DeveloperProfileEditor({ slug }: { slug: string }) {
     githubUrl: "",
     linkedinUrl: "",
     websiteUrl: "",
-    isPublic: false,
+    careerGoal: "",
+    portfolioContactEmail: "",
+    portfolioAccent: "",
+    visibility: "private",
+    recruitmentContact: false,
   });
   const [publicFields, setPublicFields] = useState<string[]>([]);
+  const [portfolioSections, setPortfolioSections] = useState(defaultSections);
   const [status, setStatus] = useState("Loading profile…");
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -83,9 +106,20 @@ export function DeveloperProfileEditor({ slug }: { slug: string }) {
           githubUrl: data.githubUrl ?? "",
           linkedinUrl: data.linkedinUrl ?? "",
           websiteUrl: data.websiteUrl ?? "",
-          isPublic: data.isPublic,
+          careerGoal: data.careerGoal ?? "",
+          portfolioContactEmail: data.portfolioContactEmail ?? "",
+          portfolioAccent: data.portfolioAccent ?? "",
+          recruitmentContact: data.recruitmentContact,
+          visibility: data.isPublic
+            ? "public"
+            : data.shareId
+              ? "link"
+              : "private",
         });
         setPublicFields(data.publicFields ?? []);
+        setPortfolioSections([
+          ...new Set([...(data.portfolioSections ?? []), ...defaultSections]),
+        ]);
         setStatus("");
       })
       .catch((error: unknown) => {
@@ -110,7 +144,7 @@ export function DeveloperProfileEditor({ slug }: { slug: string }) {
         `${encodeURIComponent(slug)}/developer/profile`,
         {
           method: "PUT",
-          body: JSON.stringify({ ...values, publicFields }),
+          body: JSON.stringify({ ...values, publicFields, portfolioSections }),
         },
       );
       setProfile(saved);
@@ -243,22 +277,39 @@ export function DeveloperProfileEditor({ slug }: { slug: string }) {
             <option value="not_looking">Not looking</option>
           </select>
         </label>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={Boolean(values.isPublic)}
+        <label className="grid gap-1 text-sm">
+          Profile visibility
+          <select
+            className="rounded-md border bg-background px-3 py-2"
+            value={String(values.visibility)}
             onChange={(event) =>
               setValues((current) => ({
                 ...current,
-                isPublic: event.target.checked,
+                visibility: event.target.value,
+              }))
+            }
+          >
+            <option value="private">Private</option>
+            <option value="link">Anyone with the link</option>
+            <option value="public">Public and searchable</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={Boolean(values.recruitmentContact)}
+            onChange={(event) =>
+              setValues((current) => ({
+                ...current,
+                recruitmentContact: event.target.checked,
               }))
             }
           />
-          <span className="text-sm">Show this profile publicly</span>
+          Allow hiring invitations while my profile is public
         </label>
         <fieldset className="space-y-2 rounded-lg border p-4">
           <legend className="px-1 text-sm font-medium">
-            Fields shared publicly
+            Fields included when shared
           </legend>
           <p className="text-xs text-muted-foreground">
             Your name is always shown when public sharing is enabled. Other
@@ -283,6 +334,38 @@ export function DeveloperProfileEditor({ slug }: { slug: string }) {
             ))}
           </div>
         </fieldset>
+        <fieldset className="space-y-2 rounded-lg border p-4">
+          <legend className="px-1 text-sm font-medium">
+            Portfolio section order
+          </legend>
+          <ol className="space-y-1">
+            {portfolioSections.map((section, index) => (
+              <li
+                className="flex items-center justify-between gap-2 text-sm"
+                key={section}
+              >
+                <span className="capitalize">{section}</span>
+                <button
+                  type="button"
+                  className="rounded border px-2 py-1"
+                  disabled={index === 0}
+                  onClick={() =>
+                    setPortfolioSections((current) => {
+                      const next = [...current];
+                      [next[index - 1], next[index]] = [
+                        next[index],
+                        next[index - 1],
+                      ];
+                      return next;
+                    })
+                  }
+                >
+                  Move {section} up
+                </button>
+              </li>
+            ))}
+          </ol>
+        </fieldset>
         <button
           className="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-60"
           disabled={saving}
@@ -290,10 +373,10 @@ export function DeveloperProfileEditor({ slug }: { slug: string }) {
           {saving ? "Saving…" : "Save profile"}
         </button>
       </form>
-      {profile && (
+      {profile && (profile.isPublic || profile.shareId) && (
         <a
           className="text-sm underline"
-          href={`/developers/${profile.publicId}`}
+          href={`/developers/${profile.shareId ?? profile.publicId}`}
           target="_blank"
           rel="noreferrer"
         >

@@ -28,6 +28,13 @@ export function DeveloperSearch({ slug }: { slug: string }) {
   const [language, setLanguage] = useState("");
   const [location, setLocation] = useState("");
   const [minYearsExperience, setMinYearsExperience] = useState("");
+  const [availability, setAvailability] = useState("");
+  const [paging, setPaging] = useState<{
+    query: string;
+    page: number;
+    total: number;
+    pageSize: number;
+  }>();
   const [members, setMembers] = useState<MemberResult[]>([]);
   const [projects, setProjects] = useState<ProjectResult[]>([]);
   const [status, setStatus] = useState(
@@ -44,16 +51,28 @@ export function DeveloperSearch({ slug }: { slug: string }) {
     if (language.trim()) query.set("language", language.trim());
     if (location.trim()) query.set("location", location.trim());
     if (minYearsExperience) query.set("minYearsExperience", minYearsExperience);
+    if (availability) query.set("availability", availability);
     const projectQuery = new URLSearchParams(query);
-    if (technology.trim()) projectQuery.set("technology", technology.trim());
+    if (technology.trim()) {
+      projectQuery.set("technology", technology.trim());
+      query.set("technology", technology.trim());
+    }
     try {
       const [memberPage, projectPage] = await Promise.all([
-        organizationRequest<Page<MemberResult>>(`${base}/members?${query}`),
+        organizationRequest<Page<MemberResult>>(
+          `${base}/professionals?${query}`,
+        ),
         organizationRequest<Page<ProjectResult>>(
           `${base}/projects?${projectQuery}`,
         ),
       ]);
       setMembers(memberPage.data);
+      setPaging({
+        query: query.toString(),
+        page: memberPage.page,
+        total: memberPage.total,
+        pageSize: memberPage.pageSize,
+      });
       setProjects(projectPage.data);
       setStatus(
         `${memberPage.total} professionals and ${projectPage.total} projects found.`,
@@ -62,6 +81,26 @@ export function DeveloperSearch({ slug }: { slug: string }) {
       setStatus(
         error instanceof Error ? error.message : "Search is unavailable.",
       );
+    }
+  }
+
+  async function movePage(page: number) {
+    if (!paging) return;
+    const query = new URLSearchParams(paging.query);
+    query.set("page", String(page));
+    try {
+      const result = await organizationRequest<Page<MemberResult>>(
+        `${encodeURIComponent(slug)}/developer/search/professionals?${query}`,
+      );
+      setMembers(result.data);
+      setPaging({
+        ...paging,
+        page: result.page,
+        total: result.total,
+        pageSize: result.pageSize,
+      });
+    } catch {
+      setStatus("Could not load the next page.");
     }
   }
 
@@ -131,6 +170,19 @@ export function DeveloperSearch({ slug }: { slug: string }) {
             onChange={(event) => setMinYearsExperience(event.target.value)}
           />
         </label>
+        <label className="grid gap-1 text-sm">
+          Availability
+          <select
+            className="rounded border bg-background p-2"
+            value={availability}
+            onChange={(event) => setAvailability(event.target.value)}
+          >
+            <option value="">All profiles</option>
+            <option value="available">Available</option>
+            <option value="open_to_offers">Open to offers</option>
+            <option value="not_looking">Not looking</option>
+          </select>
+        </label>
         <button className="rounded-md bg-primary px-4 py-2 text-primary-foreground md:col-span-3">
           Search
         </button>
@@ -146,7 +198,7 @@ export function DeveloperSearch({ slug }: { slug: string }) {
               <li className="rounded-lg border p-4" key={item.publicId}>
                 <Link
                   className="font-medium underline"
-                  href={`/workspace/${encodeURIComponent(slug)}/developer/profiles/${item.publicId}`}
+                  href={`/developers/${item.publicId}`}
                 >
                   {item.displayName}
                 </Link>
@@ -157,6 +209,31 @@ export function DeveloperSearch({ slug }: { slug: string }) {
               </li>
             ))}
           </ul>
+          {paging &&
+            (paging.page > 1 ||
+              paging.page * paging.pageSize < paging.total) && (
+              <nav
+                aria-label="Professional search pages"
+                className="mt-3 flex flex-wrap gap-2"
+              >
+                <button
+                  type="button"
+                  className="rounded border px-3 py-1"
+                  disabled={paging.page <= 1}
+                  onClick={() => void movePage(paging.page - 1)}
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className="rounded border px-3 py-1"
+                  disabled={paging.page * paging.pageSize >= paging.total}
+                  onClick={() => void movePage(paging.page + 1)}
+                >
+                  Next
+                </button>
+              </nav>
+            )}
         </section>
         <section>
           <h2 className="text-xl font-semibold">Projects</h2>

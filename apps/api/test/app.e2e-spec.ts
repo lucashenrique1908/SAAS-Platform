@@ -1,3 +1,9 @@
+import { CreateDeveloperOperations1765550000000 } from '../src/database/migrations/1765550000000-CreateDeveloperOperations.js';
+import { CreateDeveloperCommercialDocuments1765630000000 } from '../src/database/migrations/1765630000000-CreateDeveloperCommercialDocuments.js';
+import { ExtendDeveloperTaskCollaboration1765640000000 } from '../src/database/migrations/1765640000000-ExtendDeveloperTaskCollaboration.js';
+import { CreateFinanceSettlements1765570000000 } from '../src/database/migrations/1765570000000-CreateFinanceSettlements.js';
+import { ExtendDeveloperClientPortal1765580000000 } from '../src/database/migrations/1765580000000-ExtendDeveloperClientPortal.js';
+import { TrackDeveloperApplicationProgress1765560000000 } from '../src/database/migrations/1765560000000-TrackDeveloperApplicationProgress.js';
 import { AddPublicBookingProfessionalChoice1765400000000 } from '../src/database/migrations/1765400000000-AddPublicBookingProfessionalChoice.js';
 import { AddPublicBookingSocialLinks1765300000000 } from '../src/database/migrations/1765300000000-AddPublicBookingSocialLinks.js';
 import { CreatePublicBookingVerification1765200000000 } from '../src/database/migrations/1765200000000-CreatePublicBookingVerification.js';
@@ -242,6 +248,606 @@ describe('Authentication and authorization (e2e)', () => {
       .expect(201);
     return agent;
   }
+
+  it('rolls back and reapplies the empty Developer operations and application progress migrations', async () => {
+    const runner = dataSource.createQueryRunner();
+    const operations = new CreateDeveloperOperations1765550000000();
+    const progress = new TrackDeveloperApplicationProgress1765560000000();
+    const portal = new ExtendDeveloperClientPortal1765580000000();
+    const settlements = new CreateFinanceSettlements1765570000000();
+    const commercial = new CreateDeveloperCommercialDocuments1765630000000();
+    const collaboration = new ExtendDeveloperTaskCollaboration1765640000000();
+    await runner.startTransaction();
+    try {
+      await collaboration.down(runner);
+      await commercial.down(runner);
+      await portal.down(runner);
+      await settlements.down(runner);
+      await progress.down(runner);
+      await operations.down(runner);
+      expect(await runner.hasTable('developer_work_projects')).toBe(false);
+      expect(
+        await runner.hasColumn('developer_applications', 'interview_on'),
+      ).toBe(false);
+      await operations.up(runner);
+      await progress.up(runner);
+      await settlements.up(runner);
+      await portal.up(runner);
+      await commercial.up(runner);
+      await collaboration.up(runner);
+      expect(await runner.hasTable('developer_work_portals')).toBe(true);
+      expect(
+        await runner.hasColumn('developer_applications', 'interview_on'),
+      ).toBe(true);
+    } finally {
+      await runner.rollbackTransaction();
+      await runner.release();
+    }
+  });
+
+  it('isolates freelance projects and exposes only published deliveries through a revocable portal', async () => {
+    const owner = await createVerifiedUser('freelance-owner@example.test');
+    const outsider = await createVerifiedUser('freelance-other@example.test');
+    const ownerData = await owner.get('/auth/me').expect(200);
+    const otherData = await outsider.get('/auth/me').expect(200);
+    const root = `/organizations/${String(ownerData.body.memberships[0].organizationSlug)}`;
+    const otherRoot = `/organizations/${String(otherData.body.memberships[0].organizationSlug)}`;
+    const base = root + '/developer/work';
+    const other = otherRoot + '/developer/work';
+    const visitor = request(app.getHttpServer());
+    const client = await withCsrf(owner.post(base + '/clients'))
+      .send({ name: 'Customer', notes: 'Internal only', archived: false })
+      .expect(201);
+    const input = {
+      name: 'Website',
+      description: 'Private scope',
+      objective: 'Internal objective',
+      status: 'active',
+      progress: 35,
+      budgetCents: 50000,
+      clientId: String(client.body.id),
+    };
+    await withCsrf(outsider.post(other + '/projects'))
+      .send(input)
+      .expect(404);
+    const created = await withCsrf(owner.post(base + '/projects'))
+      .send(input)
+      .expect(201);
+    const project = `/projects/${String(created.body.id)}`;
+    await outsider.get(other + project).expect(404);
+    await withCsrf(
+      owner.put(base + project + '/members/' + String(otherData.body.id)),
+    ).expect(404);
+    await withCsrf(owner.post(root + '/members'))
+      .send({ email: 'freelance-other@example.test', role: 'member' })
+      .expect(201);
+    const collaboratorId = String(otherData.body.id);
+    await withCsrf(
+      owner.patch(root + '/members/' + collaboratorId + '/permissions'),
+    )
+      .send({ permissions: ['developer:read'] })
+      .expect(200);
+    await outsider.get(base + project).expect(404);
+    const hiddenSummary = await outsider.get(base + '/overview').expect(200);
+    expect(hiddenSummary.body.openProjects).toBe(0);
+    await withCsrf(
+      owner.put(base + project + '/members/' + collaboratorId),
+    ).expect(200);
+    await outsider.get(base + project).expect(200);
+    const scopedSummary = await outsider.get(base + '/overview').expect(200);
+    expect(scopedSummary.body.openProjects).toBe(1);
+    const privateList = await outsider.get(base + '/projects').expect(200);
+    expect(privateList.body[0]).toMatchObject({
+      budgetCents: null,
+      clientId: null,
+    });
+    await outsider.get(base + project + '/finance').expect(403);
+    await outsider.get(base + '/clients').expect(403);
+    const ownerId = String(ownerData.body.id);
+    await withCsrf(owner.put(base + project + '/members/' + ownerId)).expect(
+      200,
+    );
+    const task = {
+      title: 'Private task',
+      status: 'active',
+      priority: 'high',
+      position: 0,
+      assigneeId: ownerId,
+    };
+    const taskResponse = await withCsrf(owner.post(base + project + '/tasks'))
+      .send(task)
+      .expect(201);
+    const sprint = await withCsrf(owner.post(base + project + '/iterations'))
+      .send({
+        name: 'First sprint',
+        startsOn: '2026-12-05',
+        endsOn: '2026-12-12',
+        releaseName: 'Preview',
+      })
+      .expect(201);
+    const parentId = String(taskResponse.body.id);
+    const child = {
+      ...task,
+      title: 'Subtask',
+      parentId,
+      blockedById: parentId,
+      iterationId: String(sprint.body.id),
+      assigneeId: collaboratorId,
+    };
+    await withCsrf(owner.post(base + project + '/tasks'))
+      .send({ ...child, status: 'done' })
+      .expect(409);
+    await withCsrf(
+      owner.post(base + project + '/tasks/' + parentId + '/comments'),
+    )
+      .send({ body: 'Review this task', mentions: [collaboratorId] })
+      .expect(201);
+    await withCsrf(outsider.post(base + project + '/tasks'))
+      .send(task)
+      .expect(403);
+    await withCsrf(
+      owner.put(base + project + '/tasks/' + String(taskResponse.body.id)),
+    )
+      .send({ ...task, status: 'done' })
+      .expect(200);
+    await withCsrf(owner.delete(base + project + '/members/' + ownerId)).expect(
+      200,
+    );
+    const detail = await owner.get(base + project).expect(200);
+    expect(detail.body.tasks).toEqual([
+      expect.objectContaining({ status: 'done', assigneeId: null }),
+    ]);
+    await withCsrf(owner.post(base + project + '/tasks'))
+      .send({ ...child, status: 'done' })
+      .expect(201);
+    const quote = await withCsrf(owner.post(base + project + '/commercial'))
+      .send({
+        kind: 'quote',
+        title: 'Implementation',
+        scope: 'Scope',
+        terms: 'Terms',
+        currency: 'EUR',
+        state: 'draft',
+        discountCents: 500,
+        items: [{ description: 'Work', quantity: 2, unitCents: 2000 }],
+      })
+      .expect(201);
+    const quotes = await owner.get(base + project + '/commercial').expect(200);
+    expect(quotes.body).toEqual([
+      expect.objectContaining({ id: quote.body.id, totalCents: 3500 }),
+    ]);
+    await outsider.get(base + project + '/commercial').expect(403);
+    const entry = await withCsrf(owner.post(root + '/finance/entries')).send({
+      kind: 'INCOME',
+      amountCents: 1234,
+      category: 'Serviços',
+      status: 'SETTLED',
+      date: '2026-12-05',
+      module: 'developer',
+      requestKey: randomUUID(),
+    });
+    expect(entry.status).toBe(201);
+    const attach = base + project + '/finance/' + String(entry.body.id);
+    await withCsrf(owner.put(attach)).expect(200);
+    await withCsrf(owner.put(attach)).expect(200);
+    const finance = await owner.get(base + project + '/finance').expect(200);
+    expect(finance.body.entries).toHaveLength(1);
+    expect(finance.body.totals).toEqual([
+      { currency: 'EUR', received: '1234', pending: '0', expenses: '0' },
+    ]);
+    expect(finance.body.available).toEqual([]);
+    const filteredFinance = await owner
+      .get(base + project + '/finance?from=2026-12-06&status=SETTLED')
+      .expect(200);
+    expect(filteredFinance.body.entries).toEqual([]);
+    const pending = await withCsrf(owner.post(root + '/finance/entries'))
+      .send({
+        kind: 'INCOME',
+        amountCents: 10000,
+        category: 'Serviços',
+        status: 'PENDING',
+        date: '2026-12-05',
+        module: 'developer',
+        requestKey: randomUUID(),
+      })
+      .expect(201);
+    const pendingId = String(pending.body.id);
+    await withCsrf(owner.put(base + project + '/finance/' + pendingId)).expect(
+      200,
+    );
+    const paymentPath = base + project + '/finance/' + pendingId + '/payments';
+    const payment = {
+      amountCents: 4000,
+      date: '2026-12-05',
+      requestKey: randomUUID(),
+    };
+    const settled = await withCsrf(owner.post(paymentPath))
+      .send(payment)
+      .expect(201);
+    const retried = await withCsrf(owner.post(paymentPath))
+      .send(payment)
+      .expect(201);
+    expect(retried.body).toEqual(settled.body);
+    await withCsrf(owner.post(paymentPath))
+      .send({ ...payment, amountCents: 6001, requestKey: randomUUID() })
+      .expect(409);
+    const totals = await owner.get(base + project + '/finance').expect(200);
+    expect(totals.body.totals).toEqual([
+      { currency: 'EUR', received: '5234', pending: '6000', expenses: '0' },
+    ]);
+    const ledger = await owner
+      .get(
+        root +
+          '/finance?period=custom&from=2026-12-05&to=2026-12-05&module=developer',
+      )
+      .expect(200);
+    expect(ledger.body.summary).toContainEqual(
+      expect.objectContaining({
+        dimension: 'TOTAL',
+        received: '5234',
+        incoming: '6000',
+      }),
+    );
+    await withCsrf(owner.put(base + project + '/portal/finance/' + pendingId))
+      .send({ published: true })
+      .expect(200);
+    await withCsrf(owner.post(base + project + '/deliveries'))
+      .send({ title: 'Draft', published: false })
+      .expect(201);
+    await withCsrf(owner.post(base + project + '/deliveries'))
+      .send({ title: 'Preview', published: true })
+      .expect(201);
+    const issued = await withCsrf(
+      owner.post(base + project + '/portal'),
+    ).expect(201);
+    const portal = '/developer-client-portal/' + String(issued.body.token);
+    const published = await visitor.get(portal).expect(200);
+    expect(published.body).toEqual({
+      name: 'Website',
+      status: 'active',
+      progress: 35,
+      startsOn: null,
+      dueOn: null,
+      deliveries: [{ id: expect.any(String), title: 'Preview', dueOn: null }],
+    });
+    const activity = await visitor.get(portal + '/activity').expect(200);
+    expect(activity.body.shared).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ amountCents: 4000, status: 'SETTLED' }),
+        expect.objectContaining({ amountCents: 6000, status: 'PENDING' }),
+      ]),
+    );
+    expect(activity.body.shared).toHaveLength(2);
+    await withCsrf(
+      visitor.post(
+        portal +
+          '/deliveries/' +
+          String(published.body.deliveries[0].id) +
+          '/decision',
+      ),
+    )
+      .send({ decision: 'approved' })
+      .expect(201);
+    await withCsrf(visitor.post(portal + '/messages'))
+      .send({ body: 'Client message' })
+      .expect(201);
+    const uploaded = await withCsrf(
+      owner.post(base + project + '/portal/documents'),
+    )
+      .attach('file', Buffer.from('%PDF-1.7\n'), 'delivery.pdf')
+      .expect(201);
+    const document = '/documents/' + String(uploaded.body.id);
+    await visitor.get(portal + document).expect(404);
+    await withCsrf(owner.put(base + project + '/portal' + document))
+      .send({ published: true })
+      .expect(200);
+    await visitor.get(portal + document).expect(200);
+    await withCsrf(owner.delete(base + project + '/portal')).expect(200);
+    await visitor.get(portal).expect(404);
+    await visitor.get(portal + document).expect(404);
+  });
+
+  it('keeps internal recruitment notes private and recommends only disclosed skills', async () => {
+    const employer = await createVerifiedUser('s12-recruiter@example.test');
+    const applicant = await createVerifiedUser('s12-applicant@example.test');
+    const recruiter = (await employer.get('/auth/me').expect(200)).body
+      .memberships[0].organizationSlug as string;
+    const candidate = (await applicant.get('/auth/me').expect(200)).body
+      .memberships[0].organizationSlug as string;
+    const team = `/organizations/${recruiter}/developer/recruitment`;
+    const personal = `/organizations/${candidate}/developer`;
+    const profile = {
+      displayName: 'Developer',
+      publicFields: ['skills'],
+      recruitmentContact: true,
+    };
+    const saved = await withCsrf(applicant.put(personal + '/profile'))
+      .send(profile)
+      .expect(200);
+    await withCsrf(applicant.post(personal + '/skills'))
+      .send({ kind: 'technical', name: 'TypeScript' })
+      .expect(201);
+    const vacancy = await withCsrf(employer.post(team + '/vacancies'))
+      .send({
+        title: 'Software engineer',
+        description: 'Build web applications.',
+        skills: ['TypeScript'],
+        modality: 'remote',
+        contractKind: 'Permanent',
+        state: 'published',
+        recommendations: true,
+      })
+      .expect(201);
+    const vacancyId = String(vacancy.body.id);
+    const recommendations =
+      team + '/vacancies/' + vacancyId + '/recommendations';
+    const hidden = await employer.get(recommendations).expect(200);
+    expect(hidden.body).toEqual([]);
+    await withCsrf(applicant.put(personal + '/profile'))
+      .send({ ...profile, visibility: 'public' })
+      .expect(200);
+    const found = await employer.get(recommendations).expect(200);
+    expect(found.body).toEqual([
+      expect.objectContaining({
+        matchedSkills: ['TypeScript'],
+        contactAllowed: true,
+      }),
+    ]);
+    const invite = await withCsrf(
+      employer.post(
+        team +
+          '/vacancies/' +
+          vacancyId +
+          '/invitations/' +
+          String(saved.body.publicId),
+      ),
+    )
+      .send({ message: 'Consider applying.' })
+      .expect(201);
+    await withCsrf(
+      applicant.put(
+        personal + '/recruitment/invitations/me/' + String(invite.body.id),
+      ),
+    )
+      .send({ state: 'accepted' })
+      .expect(200);
+    const cv = await withCsrf(applicant.post(personal + '/resumes'))
+      .send({
+        name: 'CV snapshot',
+        template: 'classic',
+        summary: 'About me',
+        sections: ['skills'],
+      })
+      .expect(201);
+    const submit =
+      personal + '/recruitment/openings/' + vacancyId + '/applications';
+    const application = await withCsrf(applicant.post(submit))
+      .send({ resumeId: String(cv.body.id) })
+      .expect(201);
+    await withCsrf(applicant.post(submit)).send({}).expect(409);
+    const id = String(application.body.id);
+    await withCsrf(
+      applicant.delete(personal + '/resumes/' + String(cv.body.id)),
+    ).expect(200);
+    await withCsrf(employer.post(team + '/candidates/' + id + '/notes'))
+      .send({ note: 'Private review', score: 4 })
+      .expect(201);
+    await withCsrf(employer.put(team + '/candidates/' + id + '/stage'))
+      .send({ stage: 'interview', interviewAt: '2026-12-10T12:00:00Z' })
+      .expect(200);
+    await withCsrf(employer.post(team + '/candidates/' + id + '/messages'))
+      .send({ body: 'Interview details' })
+      .expect(201);
+    const applicantInbox = await applicant
+      .get(personal + '/recruitment/applications/me')
+      .expect(200);
+    expect(applicantInbox.body).toEqual([
+      expect.objectContaining({ stage: 'interview' }),
+    ]);
+    expect(JSON.stringify(applicantInbox.body)).not.toContain('Private review');
+    const scoped = await employer.get(team + '/candidates/' + id).expect(200);
+    expect(scoped.body.submission.cv.skills).toEqual(['TypeScript']);
+    await applicant.get(personal + '/recruitment/candidates/' + id).expect(404);
+    const thread = await applicant
+      .get(personal + '/recruitment/applications/me/' + id + '/messages')
+      .expect(200);
+    expect(thread.body).toEqual([
+      expect.objectContaining({ body: 'Interview details' }),
+    ]);
+  });
+
+  it('records private learning progress and respects disabled recommendations', async () => {
+    const user = await createVerifiedUser('s12-study@example.test');
+    const other = await createVerifiedUser('s12-other-study@example.test');
+    async function workspace(agent: typeof user) {
+      const { organizationSlug } = (await agent.get('/auth/me').expect(200))
+        .body.memberships[0] as { organizationSlug: string };
+      const route = `/organizations/${organizationSlug}/developer`;
+      await withCsrf(agent.put(route + '/profile'))
+        .send({ displayName: 'Learner' })
+        .expect(200);
+      return route;
+    }
+    const base = await workspace(user);
+    const foreign = await workspace(other);
+    const plan = await withCsrf(user.post(base + '/learning/suggested-plans'))
+      .send({ goal: 'Practice TypeScript' })
+      .expect(201);
+    const items = plan.body.items as { completed: boolean }[];
+    items[0].completed = true;
+    await withCsrf(user.put(base + '/roadmaps/' + String(plan.body.id)))
+      .send({ goal: 'Practice TypeScript', items })
+      .expect(200);
+    const overview = await user.get(base + '/learning').expect(200);
+    expect(overview.body.history).toEqual([
+      expect.objectContaining({ completed: true }),
+    ]);
+    await withCsrf(user.put(base + '/learning/preferences'))
+      .send({ recommendations: false })
+      .expect(200);
+    await withCsrf(user.post(base + '/learning/suggested-plans'))
+      .send({ goal: 'Another plan' })
+      .expect(400);
+    const quiz = await withCsrf(user.post(base + '/learning/quizzes'))
+      .send({
+        title: 'Types',
+        questions: [
+          {
+            prompt: 'Choose the language',
+            options: ['TypeScript', 'HTML'],
+            correctIndex: 0,
+          },
+        ],
+      })
+      .expect(201);
+    const attempts = '/learning/quizzes/' + String(quiz.body.id) + '/attempts';
+    await withCsrf(other.post(foreign + attempts))
+      .send({ answers: [0] })
+      .expect(404);
+    const result = await withCsrf(user.post(base + attempts))
+      .send({ answers: [0] })
+      .expect(201);
+    expect(result.body).toEqual({ correct: 1, total: 1 });
+  });
+
+  it('keeps link-only profiles out of discovery and revokes their link', async () => {
+    const owner = await createVerifiedUser('sprint12-profile@example.test');
+    const { organizationSlug: slug } = (await owner.get('/auth/me').expect(200))
+      .body.memberships[0] as { organizationSlug: string };
+    const base = `/organizations/${slug}/developer`;
+    const visitor = request(app.getHttpServer());
+    await withCsrf(owner.patch(`/organizations/${slug}/modules`))
+      .send({ key: 'developer', enabled: true })
+      .expect(200);
+    const input = {
+      displayName: 'Private profile',
+      biography: 'Private biography',
+      careerGoal: 'Private career goal',
+      portfolioContactEmail: 'contact@example.test',
+      portfolioAccent: '#0A5B80',
+      portfolioSections: ['projects', 'experience'],
+    };
+    const privateProfile = await withCsrf(owner.put(base + '/profile'))
+      .send(input)
+      .expect(200);
+    const publicId = privateProfile.body.publicId as string;
+    await visitor.get(`/developers/${publicId}`).expect(404);
+    const shared = await withCsrf(owner.put(base + '/profile'))
+      .send({ ...input, visibility: 'link' })
+      .expect(200);
+    const link = shared.body.shareId as string;
+    expect(link).toBeTruthy();
+    expect(link).not.toBe(publicId);
+    const disclosed = await visitor.get(`/developers/${link}`).expect(200);
+    expect(disclosed.body.biography).toBeNull();
+    expect(disclosed.body.contactEmail).toBeNull();
+    expect(disclosed.body.careerGoal).toBeUndefined();
+    expect(disclosed.body.accent).toBe(input.portfolioAccent);
+    expect(disclosed.body.sections).toEqual(input.portfolioSections);
+    await visitor.get(`/developers/${publicId}`).expect(404);
+    const search = await owner.get(base + '/search/members').expect(200);
+    expect(search.body.total).toBe(0);
+    await withCsrf(owner.put(base + '/profile'))
+      .send({ ...input, visibility: 'public', publicFields: ['contact'] })
+      .expect(200);
+    await visitor.get(`/developers/${link}`).expect(404);
+    const published = await visitor.get(`/developers/${publicId}`).expect(200);
+    expect(published.body.contactEmail).toBe(input.portfolioContactEmail);
+  });
+
+  it('limits concurrent CV creation to three across workspaces', async () => {
+    const owner = await createVerifiedUser('sprint12-cv@example.test');
+    const first = (await owner.get('/auth/me').expect(200)).body.memberships[0]
+      .organizationSlug as string;
+    const personalWorkspace = await withCsrf(owner.post('/organizations'))
+      .send({ name: 'Second workspace', workspaceKind: 'personal' })
+      .expect(201);
+    expect(personalWorkspace.body.workspaceKind).toBe('personal');
+    const second = personalWorkspace.body.slug as string;
+    const paths = [first, second].map((slug) => `/organizations/${slug}`);
+    const initialWorkspace = await owner.get(paths[0]).expect(200);
+    expect(initialWorkspace.body.organization.workspaceKind).toBe('business');
+    for (const root of paths) {
+      await withCsrf(owner.patch(root + '/modules'))
+        .send({ key: 'developer', enabled: true })
+        .expect(200);
+      await withCsrf(owner.put(root + '/developer/profile'))
+        .send({ displayName: 'CV author' })
+        .expect(200);
+    }
+    const payload = {
+      name: 'Example CV',
+      template: 'compact',
+      summary: 'Example summary',
+      sections: ['profile', 'projects'],
+    };
+    const endpoints = paths.map((root) => root + '/developer/resumes');
+    const outcomes = await Promise.all(
+      [...endpoints, ...endpoints].map((endpoint) =>
+        withCsrf(owner.post(endpoint)).send(payload),
+      ),
+    );
+    expect(outcomes.map((item) => item.status).sort((a, b) => a - b)).toEqual([
+      201, 201, 201, 409,
+    ]);
+    const [left, right] = await Promise.all(
+      endpoints.map((endpoint) => owner.get(endpoint).expect(200)),
+    );
+    const saved = left.body[0] as { id: string };
+    expect(left.body.length + right.body.length).toBe(3);
+    await withCsrf(owner.put(endpoints[1] + '/' + saved.id))
+      .send(payload)
+      .expect(404);
+    const application = {
+      company: 'Hiring team',
+      title: 'Software engineer',
+      status: 'applied',
+      appliedOn: '2026-12-05',
+      resumeId: saved.id,
+      notes: 'Private candidate notes',
+    };
+    const applicationPaths = paths.map(
+      (root) => root + '/developer/applications',
+    );
+    const created = await withCsrf(owner.post(applicationPaths[0]))
+      .send(application)
+      .expect(201);
+    await withCsrf(owner.post(applicationPaths[1]))
+      .send(application)
+      .expect(404);
+    await withCsrf(
+      owner.put(applicationPaths[1] + '/' + String(created.body.id)),
+    )
+      .send({ ...application, resumeId: null, status: 'interview' })
+      .expect(404);
+    const listing = await owner.get(applicationPaths[0]).expect(200);
+    expect(listing.body.data).toEqual([expect.objectContaining(application)]);
+    const record = applicationPaths[0] + '/' + String(created.body.id);
+    await withCsrf(owner.put(record))
+      .send({ ...application, status: 'interview', interviewOn: '2026-12-10' })
+      .expect(200);
+    const filtered = await owner
+      .get(applicationPaths[0] + '?search=hiring&status=interview')
+      .expect(200);
+    expect(filtered.body.data).toEqual([
+      expect.objectContaining({ interviewOn: '2026-12-10' }),
+    ]);
+    const history = await owner.get(record + '/history').expect(200);
+    expect(history.body).toEqual([
+      expect.objectContaining({
+        previousStatus: 'applied',
+        status: 'interview',
+      }),
+      expect.objectContaining({ previousStatus: null, status: 'applied' }),
+    ]);
+    await owner
+      .get(applicationPaths[1] + '/' + String(created.body.id) + '/history')
+      .expect(404);
+    await withCsrf(owner.delete(endpoints[0] + '/' + saved.id)).expect(200);
+    const retained = await owner.get(applicationPaths[0]).expect(200);
+    expect(retained.body.data[0].resumeId).toBeNull();
+    await withCsrf(owner.post(endpoints[1])).send(payload).expect(201);
+  });
 
   it('records tenant-scoped payments and refunds with concurrency and immutable history', async () => {
     const owner = await createVerifiedUser('sprint8-owner@example.test');
@@ -1040,6 +1646,18 @@ describe('Authentication and authorization (e2e)', () => {
       await policiesMigration.down(runner);
       await bookingMigration.down(runner);
       const financeMigration = new CreateEnterpriseFinance1764700000000();
+      const portalMigration = new ExtendDeveloperClientPortal1765580000000();
+      const settlementsMigration = new CreateFinanceSettlements1765570000000();
+      const operationsMigration = new CreateDeveloperOperations1765550000000();
+      const commercialMigration =
+        new CreateDeveloperCommercialDocuments1765630000000();
+      const collaborationMigration =
+        new ExtendDeveloperTaskCollaboration1765640000000();
+      await collaborationMigration.down(runner);
+      await commercialMigration.down(runner);
+      await portalMigration.down(runner);
+      await settlementsMigration.down(runner);
+      await operationsMigration.down(runner);
       await financeMigration.down(runner);
       await migration.down(runner);
       expect(await runner.hasTable('barber_payment_movements')).toBe(false);
@@ -1047,6 +1665,11 @@ describe('Authentication and authorization (e2e)', () => {
       expect(await runner.hasTable('barber_payment_movements')).toBe(true);
       expect(await runner.hasTable('barber_payment_methods')).toBe(true);
       await financeMigration.up(runner);
+      await operationsMigration.up(runner);
+      await settlementsMigration.up(runner);
+      await portalMigration.up(runner);
+      await commercialMigration.up(runner);
+      await collaborationMigration.up(runner);
       expect(await runner.hasTable('finance_entries')).toBe(true);
       await bookingMigration.up(runner);
       await policiesMigration.up(runner);

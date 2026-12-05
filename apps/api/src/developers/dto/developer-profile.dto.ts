@@ -1,13 +1,16 @@
 import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
+  IsEmail,
   IsInt,
   IsIn,
   IsOptional,
   IsString,
   IsUrl,
+  Matches,
   MaxLength,
   Max,
   Min,
@@ -18,10 +21,37 @@ const emptyToNull = ({ value }: { value: unknown }) =>
   value === '' ? null : value;
 
 export class DeveloperProfileDto {
+  @IsOptional() @IsBoolean() recruitmentContact?: boolean;
   @IsString()
   @MinLength(1)
   @MaxLength(120)
   displayName!: string;
+
+  @Transform(emptyToNull)
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  careerGoal?: string | null;
+
+  @Transform(emptyToNull)
+  @IsOptional()
+  @IsEmail()
+  @MaxLength(320)
+  portfolioContactEmail?: string | null;
+
+  @Transform(emptyToNull)
+  @IsOptional()
+  @Matches(/^#[\da-f]{6}$/i)
+  portfolioAccent?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(5)
+  @IsIn(['skills', 'experience', 'projects', 'education', 'certifications'], {
+    each: true,
+  })
+  portfolioSections?: string[];
 
   @Transform(emptyToNull)
   @IsOptional()
@@ -79,8 +109,12 @@ export class DeveloperProfileDto {
   isPublic?: boolean;
 
   @IsOptional()
+  @IsIn(['private', 'link', 'public'])
+  visibility?: 'private' | 'link' | 'public';
+
+  @IsOptional()
   @IsArray()
-  @ArrayMaxSize(12)
+  @ArrayMaxSize(13)
   @IsString({ each: true })
   @IsIn(
     [
@@ -90,6 +124,7 @@ export class DeveloperProfileDto {
       'yearsExperience',
       'availability',
       'links',
+      'contact',
       'photo',
       'skills',
       'experience',

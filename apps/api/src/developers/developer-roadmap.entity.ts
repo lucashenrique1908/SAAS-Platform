@@ -19,6 +19,9 @@ export class DeveloperRoadmap {
     description: string;
     completed: boolean;
     resourceUrl?: string;
+    dueOn?: string;
+    competency?: string;
+    kind?: 'study' | 'exercise' | 'review';
   }>;
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;

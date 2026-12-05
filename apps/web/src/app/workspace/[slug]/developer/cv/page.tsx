@@ -6,5 +6,5 @@ export default async function DeveloperCvPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  return <DeveloperCv slug={slug} />;
+  return <DeveloperCv key={slug} slug={slug} />;
 }

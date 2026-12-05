@@ -1,6 +1,10 @@
 import { PublicDeveloperProfile } from "@/components/developer/public-profile";
 
 export const instant = false;
+export const metadata = {
+  robots: { index: false, follow: false },
+  referrer: "no-referrer",
+};
 
 export default async function PublicDeveloperPage({
   params,
@@ -8,5 +12,5 @@ export default async function PublicDeveloperPage({
   params: Promise<{ publicId: string }>;
 }) {
   const { publicId } = await params;
-  return <PublicDeveloperProfile publicId={publicId} />;
+  return <PublicDeveloperProfile key={publicId} publicId={publicId} />;
 }

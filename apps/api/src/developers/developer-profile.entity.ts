@@ -33,6 +33,38 @@ export class DeveloperProfile {
   })
   publicId!: string;
 
+  @Column({ name: 'share_id', type: 'uuid', nullable: true })
+  shareId!: string | null;
+
+  @Column({ name: 'recruitment_contact', type: 'boolean', default: false })
+  recruitmentContact!: boolean;
+
+  @Column({ name: 'career_goal', type: 'varchar', length: 500, nullable: true })
+  careerGoal!: string | null;
+
+  @Column({
+    name: 'portfolio_contact_email',
+    type: 'varchar',
+    length: 320,
+    nullable: true,
+  })
+  portfolioContactEmail!: string | null;
+
+  @Column({
+    name: 'portfolio_accent',
+    type: 'varchar',
+    length: 7,
+    nullable: true,
+  })
+  portfolioAccent!: string | null;
+
+  @Column({
+    name: 'portfolio_sections',
+    type: 'jsonb',
+    default: () => "'[]'::jsonb",
+  })
+  portfolioSections!: string[];
+
   @Column({ name: 'organization_id', type: 'uuid' })
   organizationId!: string;
 

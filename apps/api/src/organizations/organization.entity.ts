@@ -26,6 +26,14 @@ export class Organization {
   @Column({ type: 'varchar', length: 100 })
   slug!: string;
 
+  @Column({
+    name: 'workspace_kind',
+    type: 'varchar',
+    length: 16,
+    default: 'business',
+  })
+  workspaceKind!: 'personal' | 'business';
+
   @Column({ type: 'text', nullable: true })
   description!: string | null;
 

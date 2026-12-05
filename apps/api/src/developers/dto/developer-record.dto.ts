@@ -134,6 +134,9 @@ export class DeveloperProjectDto {
 }
 
 export class DeveloperSearchQueryDto {
+  @IsOptional()
+  @IsIn(['available', 'open_to_offers', 'not_looking'])
+  availability?: string;
   @IsOptional() @IsString() @MaxLength(120) q?: string;
   @IsOptional() @IsString() @MaxLength(120) skill?: string;
   @IsOptional() @IsString() @MaxLength(120) technology?: string;

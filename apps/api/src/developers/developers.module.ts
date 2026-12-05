@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module.js';
+import { FinanceModule } from '../finance/finance.module.js';
 import { OrganizationAccessGuard } from '../auth/guards/organization-access.guard.js';
 import { OrganizationModule } from '../organizations/organization-module.entity.js';
 import { OrganizationMembership } from '../organizations/organization-membership.entity.js';
@@ -18,6 +19,16 @@ import {
   PublicDevelopersController,
 } from './developers.controller.js';
 import { DevelopersService } from './developers.service.js';
+import {
+  DeveloperClientPortalController,
+  DeveloperOperationsController,
+} from './developer-operations.controller.js';
+import { DeveloperOperationsService } from './developer-operations.service.js';
+import { DeveloperCommercialService } from './developer-commercial.service.js';
+import { DeveloperRecruitmentController } from './developer-recruitment.controller.js';
+import { DeveloperRecruitmentService } from './developer-recruitment.service.js';
+import { DeveloperResumesService } from './developer-resumes.service.js';
+import { DeveloperApplicationsService } from './developer-applications.service.js';
 import { DeveloperFilesService } from './developer-files.service.js';
 import { DeveloperIntegration } from './developer-integration.entity.js';
 import { DeveloperOAuthState } from './developer-oauth-state.entity.js';
@@ -38,6 +49,7 @@ import {
 @Module({
   imports: [
     AuthModule,
+    FinanceModule,
     TypeOrmModule.forFeature([
       DeveloperProfile,
       DeveloperSkill,
@@ -56,12 +68,20 @@ import {
   ],
   controllers: [
     DevelopersController,
+    DeveloperOperationsController,
+    DeveloperClientPortalController,
+    DeveloperRecruitmentController,
     PublicDevelopersController,
     DeveloperIntegrationsController,
     DeveloperOAuthCallbackController,
   ],
   providers: [
     DevelopersService,
+    DeveloperOperationsService,
+    DeveloperCommercialService,
+    DeveloperRecruitmentService,
+    DeveloperResumesService,
+    DeveloperApplicationsService,
     DeveloperFilesService,
     {
       provide: DEVELOPER_FILE_STORAGE,

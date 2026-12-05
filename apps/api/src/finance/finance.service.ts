@@ -9,6 +9,7 @@ import { DataSource, type EntityManager } from 'typeorm';
 import type {
   FinanceEntryDto,
   FinanceQuery,
+  FinanceSettlementDto,
   FinanceVoidDto,
 } from './finance.dto.js';
 
@@ -114,7 +115,7 @@ export class FinanceService {
         FROM local_day
       ), scoped AS (
         SELECT m.*, (m.effective_at AT TIME ZONE b.tz)::date AS local_date
-        FROM finance_movements m CROSS JOIN bounds b
+        FROM finance_balance_movements m CROSS JOIN bounds b
         WHERE m.organization_id=$1
           AND m.effective_at >= (b.start_date::timestamp AT TIME ZONE b.tz)
           AND m.effective_at < (b.end_date::timestamp AT TIME ZONE b.tz)
@@ -283,6 +284,65 @@ export class FinanceService {
     });
   }
 
+  async settleIncome(
+    manager: EntityManager,
+    organization: string,
+    actor: string,
+    pendingId: string,
+    input: FinanceSettlementDto,
+  ) {
+    if (!validDay(input.date))
+      throw new BadRequestException('Invalid payment date.');
+    const key = input.requestKey.toLowerCase();
+    const method = input.method?.trim() || null;
+    const hash = requestHash([
+      'SETTLEMENT',
+      pendingId.toLowerCase(),
+      input.amountCents,
+      input.date,
+      method,
+    ]);
+    const prior = await this.existing(manager, organization, key, hash);
+    if (prior) return prior;
+    const [pending] = await manager.query<{ id: string }[]>(
+      `SELECT id FROM finance_entries WHERE organization_id=$1 AND id=$2
+       AND kind='INCOME' AND status='PENDING' AND voids_id IS NULL FOR UPDATE`,
+      [organization, pendingId],
+    );
+    if (!pending) throw new NotFoundException('Pending income not found.');
+    const [balance] = await manager.query<{ remaining: number }[]>(
+      `SELECT remaining FROM finance_balance_movements m JOIN finance_open_balances b
+         USING (organization_id,id) WHERE m.organization_id=$1 AND m.id=$2
+         AND m.source='MANUAL' AND m.status='PENDING'`,
+      [organization, pendingId],
+    );
+    if (!balance || input.amountCents > balance.remaining)
+      throw new ConflictException('Payment exceeds the outstanding balance.');
+    const [created] = await manager.query<{ id: string }[]>(
+      `INSERT INTO finance_entries (organization_id,module_key,kind,status,amount_cents,currency,
+        category_name,method_name,notes,effective_at,actor_id,request_key,request_hash)
+        SELECT organization_id,module_key,kind,'SETTLED',$3,currency,category_name,$4,notes,
+          $5::date::timestamp AT TIME ZONE coalesce((SELECT timezone FROM finance_reporting_zones WHERE organization_id=$1),'Europe/Lisbon'),
+          $6,$7,$8
+        FROM finance_entries WHERE organization_id=$1 AND id=$2 RETURNING id`,
+      [
+        organization,
+        pendingId,
+        input.amountCents,
+        method,
+        input.date,
+        actor,
+        key,
+        hash,
+      ],
+    );
+    await manager.query(
+      'INSERT INTO finance_settlements (organization_id,pending_id,payment_id) VALUES ($1,$2,$3)',
+      [organization, pendingId, created.id],
+    );
+    return created;
+  }
+
   async voidEntry(
     organization: string,
     actor: string,
@@ -300,6 +360,15 @@ export class FinanceService {
         'SELECT id FROM finance_entries WHERE organization_id=$1 AND id=$2 AND voids_id IS NULL FOR UPDATE',
         [organization, id],
       );
+      const [activePayment] = await manager.query<unknown[]>(
+        `SELECT 1 FROM finance_settlements s WHERE s.organization_id=$1 AND s.pending_id=$2
+         AND NOT EXISTS (SELECT 1 FROM finance_entries v WHERE v.organization_id=s.organization_id AND v.voids_id=s.payment_id)`,
+        [organization, id],
+      );
+      if (activePayment)
+        throw new ConflictException(
+          'Reverse the linked payments before reversing the pending income.',
+        );
       if (!original) throw new NotFoundException('Movimento indisponível.');
       const [created] = await manager.query<{ id: string }[]>(
         `WITH inserted AS (
