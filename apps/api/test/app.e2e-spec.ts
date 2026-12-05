@@ -1,3 +1,4 @@
+import { CreateEnterpriseFinance1764700000000 } from '../src/database/migrations/1764700000000-CreateEnterpriseFinance.js';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { CreateBarberPayments1764500000000 } from '../src/database/migrations/1764500000000-CreateBarberPayments.js';
 import { CreateBarberNotificationSettings1764000000000 } from '../src/database/migrations/1764000000000-CreateBarberNotificationSettings.js';
@@ -10,6 +11,8 @@ import { BarberNotificationWorker } from '../src/barber/barber-notification-work
 import { ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
+import { resolve } from 'node:path';
+import { config as loadEnv } from 'dotenv';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
@@ -19,6 +22,51 @@ import { hashOpaqueToken } from './../src/auth/auth-token.utils.js';
 import { TransactionalEmailService } from './../src/auth/transactional-email.service.js';
 import { OrganizationMembership } from './../src/organizations/organization-membership.entity.js';
 import { PreserveBarberAppointmentHistory1763900000000 } from '../src/database/migrations/1763900000000-PreserveBarberAppointmentHistory.js';
+
+import { validatePostgresEnvironment } from '../src/config/env.validation.js';
+
+const testDatabase = {
+  type: 'postgres',
+  host: '127.0.0.1',
+  port: 5433,
+  database: 'saas_auth_test',
+  username: 'saas_test',
+} as const;
+
+async function verifyTestDatabase() {
+  if (process.env.NODE_ENV !== 'test') {
+    throw new Error('E2E requires NODE_ENV=test.');
+  }
+  loadEnv({ path: resolve(process.cwd(), '../../.env'), quiet: true });
+  const config = validatePostgresEnvironment(process.env);
+  expect({
+    host: config.POSTGRES_HOST,
+    port: config.POSTGRES_PORT,
+    database: config.POSTGRES_DB,
+    username: config.POSTGRES_USER,
+  }).toEqual({
+    host: testDatabase.host,
+    port: testDatabase.port,
+    database: testDatabase.database,
+    username: testDatabase.username,
+  });
+
+  const probe = new DataSource({
+    ...testDatabase,
+    password: config.POSTGRES_PASSWORD,
+    extra: { options: '-c default_transaction_read_only=on' },
+  });
+  await probe.initialize();
+  try {
+    await expect(
+      probe.query('SELECT current_database() AS db,current_user AS usr'),
+    ).resolves.toEqual([
+      { db: testDatabase.database, usr: testDatabase.username },
+    ]);
+  } finally {
+    await probe.destroy();
+  }
+}
 
 const trustedOrigin = 'http://localhost:3000';
 const validPassword = 'correct horse battery staple';
@@ -63,6 +111,7 @@ describe('Authentication and authorization (e2e)', () => {
   };
 
   beforeAll(async () => {
+    await verifyTestDatabase();
     vi.stubEnv(
       'BARBER_RESEND_WEBHOOK_SECRET',
       `whsec_${webhookSigningKey.toString('base64')}`,
@@ -85,7 +134,6 @@ describe('Authentication and authorization (e2e)', () => {
         forbidNonWhitelisted: true,
       }),
     );
-    await app.init();
     dataSource = app.get(DataSource);
     expect(dataSource.options).toMatchObject({
       type: 'postgres',
@@ -100,6 +148,7 @@ describe('Authentication and authorization (e2e)', () => {
       ),
     ).toEqual([{ db: 'saas_auth_test', usr: 'saas_test' }]);
     await dataSource.runMigrations();
+    await app.init();
   });
 
   beforeEach(async () => {
@@ -350,10 +399,136 @@ describe('Authentication and authorization (e2e)', () => {
           balanceCents: 3000,
         }),
       );
+    const finance = `/organizations/${slug}/finance`;
+    const period = '?period=custom&from=2000-01-01&to=2099-12-31';
+    const reconciled = await owner.get(finance + period).expect(200);
+    expect(reconciled.body.summary).toContainEqual(
+      expect.objectContaining({
+        dimension: 'TOTAL',
+        received: '3000',
+        refunded: '3000',
+        spent: '0',
+      }),
+    );
+    await repository.update(membership.id, { role: 'member' });
+    await other.get(finance + period).expect(403);
+    await other.get(finance + '/export' + period).expect(403);
+    await withCsrf(owner.delete(`/organizations/${slug}`))
+      .send({ confirmName: 'Example Workspace' })
+      .expect(409);
+    await owner.get(path).expect(200);
     await withCsrf(owner.patch(modulePath))
       .send({ key: 'barber', enabled: false })
       .expect(200);
     await owner.get(path).expect(403);
+  });
+
+  it('consolidates general and synthetic vertical finance without expanding tenant access', async () => {
+    const owner = await createVerifiedUser('sprint9-owner@example.test');
+    const outsider = await createVerifiedUser('sprint9-outsider@example.test');
+    const ownerSlug = (await owner.get('/auth/me').expect(200)).body
+      .memberships[0].organizationSlug as string;
+    const outsiderSlug = (await outsider.get('/auth/me').expect(200)).body
+      .memberships[0].organizationSlug as string;
+    const root = `/organizations/${ownerSlug}/finance`;
+    const period = '?period=custom&from=2026-03-29&to=2026-03-29';
+    await withCsrf(owner.patch(`/organizations/${ownerSlug}/modules`))
+      .send({ key: 'developer', enabled: true })
+      .expect(200);
+    await withCsrf(owner.post(root + '/categories'))
+      .send({ name: 'Categoria sintética' })
+      .expect(201);
+
+    const revenue = {
+      kind: 'INCOME',
+      amountCents: 15000,
+      date: '2026-03-29',
+      category: 'Categoria sintética',
+    };
+    await withCsrf(owner.post(root + '/entries'))
+      .send({
+        ...revenue,
+        status: 'SETTLED',
+        module: 'developer',
+        requestKey: randomUUID(),
+      })
+      .expect(201);
+    await withCsrf(owner.post(root + '/entries'))
+      .send({ ...revenue, status: 'PENDING', requestKey: randomUUID() })
+      .expect(201);
+
+    const report = await owner.get(root + period).expect(200);
+    expect(report.body.summary).toContainEqual(
+      expect.objectContaining({
+        dimension: 'TOTAL',
+        received: '15000',
+        incoming: '15000',
+      }),
+    );
+    expect(report.body.rows).toHaveLength(2);
+    const segment = await owner
+      .get(root + period + '&module=developer')
+      .expect(200);
+    expect(segment.body.summary).toContainEqual(
+      expect.objectContaining({
+        dimension: 'TOTAL',
+        received: '15000',
+        incoming: '0',
+      }),
+    );
+    expect(segment.body.rows).toHaveLength(1);
+    await outsider.get(root + period).expect(404);
+    await outsider.get(root + '/export' + period).expect(404);
+    const entry = {
+      requestKey: randomUUID(),
+      kind: 'EXPENSE',
+      status: 'SETTLED',
+      amountCents: 500,
+      date: '2026-03-29',
+      category: 'Renda',
+      notes: '=example',
+    };
+    const [expenseResponse, retry] = await Promise.all(
+      [entry, entry].map((body) =>
+        withCsrf(owner.post(root + '/entries'))
+          .send(body)
+          .expect(201),
+      ),
+    );
+    expect(expenseResponse.body.id).toBe(retry.body.id);
+    await withCsrf(owner.post(root + '/entries'))
+      .send({ ...entry, amountCents: 501 })
+      .expect(409);
+    expect(
+      (await owner.get(root + '/export' + period).expect(200)).text,
+    ).toContain("'=example");
+    const included = await owner.get(root + period).expect(200);
+    expect(included.body.summary).toContainEqual(
+      expect.objectContaining({
+        dimension: 'TOTAL',
+        received: '15000',
+        refunded: '0',
+        spent: '500',
+      }),
+    );
+    await withCsrf(
+      owner.post(root + '/entries/' + expenseResponse.body.id + '/void'),
+    )
+      .send({ requestKey: randomUUID(), reason: 'Correção sintética' })
+      .expect(201);
+    const corrected = await owner.get(root + period).expect(200);
+    expect(corrected.body.summary).toContainEqual(
+      expect.objectContaining({
+        dimension: 'TOTAL',
+        received: '15000',
+        refunded: '0',
+        spent: '0',
+      }),
+    );
+    const external = await outsider
+      .get(`/organizations/${outsiderSlug}/finance` + period)
+      .expect(200);
+    expect(external.body.rows).toEqual([]);
   });
 
   it('rolls back and reapplies the empty Barber payments migration transactionally', async () => {
@@ -361,11 +536,15 @@ describe('Authentication and authorization (e2e)', () => {
     const runner = dataSource.createQueryRunner();
     await runner.startTransaction();
     try {
+      const financeMigration = new CreateEnterpriseFinance1764700000000();
+      await financeMigration.down(runner);
       await migration.down(runner);
       expect(await runner.hasTable('barber_payment_movements')).toBe(false);
       await migration.up(runner);
       expect(await runner.hasTable('barber_payment_movements')).toBe(true);
       expect(await runner.hasTable('barber_payment_methods')).toBe(true);
+      await financeMigration.up(runner);
+      expect(await runner.hasTable('finance_entries')).toBe(true);
     } finally {
       await runner.rollbackTransaction();
       await runner.release();

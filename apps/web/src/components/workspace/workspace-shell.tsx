@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { Dialog } from "@base-ui/react/dialog";
 import {
   Boxes,
+  Wallet,
   Building2,
   LayoutDashboard,
   Menu,
@@ -83,6 +84,11 @@ export function WorkspaceShell({
     },
     ...(canManage
       ? [
+          {
+            href: `/workspace/${organization.slug}/finance`,
+            label: "Financeiro",
+            icon: Wallet,
+          },
           {
             href: `/workspace/${organization.slug}/modules`,
             label: "Modules",

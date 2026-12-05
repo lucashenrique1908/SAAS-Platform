@@ -8,6 +8,8 @@ export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
     globals: true,
+    // A timed-out HTTP request can still be writing when the next case truncates.
+    bail: 1,
     root: './',
     include: ['**/*.e2e-spec.ts'],
     hookTimeout: 60_000,
