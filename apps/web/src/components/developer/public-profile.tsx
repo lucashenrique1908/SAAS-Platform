@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import Image from "next/image";
 
 type PublicProfile = {
@@ -15,6 +15,9 @@ type PublicProfile = {
   linkedinUrl: string | null;
   websiteUrl: string | null;
   photoUrl: string | null;
+  contactEmail: string | null;
+  accent: string | null;
+  sections: string[];
   skills: Array<{
     kind: string;
     name: string;
@@ -99,54 +102,64 @@ export function PublicDeveloperProfile({ publicId }: { publicId: string }) {
       </main>
     );
 
-  return (
-    <main className="mx-auto max-w-4xl space-y-8 p-6 md:p-10">
-      <header className="rounded-2xl border bg-card p-8">
-        <p className="text-sm text-muted-foreground">
-          {[
-            profile.location,
-            profile.yearsExperience !== null
-              ? `${profile.yearsExperience} years of experience`
-              : null,
-          ]
-            .filter(Boolean)
-            .join(" · ") || "Professional profile"}
+  const header = (
+    <header
+      className="rounded-2xl border border-t-4 bg-card p-8"
+      style={{ borderTopColor: profile.accent ?? undefined }}
+    >
+      <p className="text-sm text-muted-foreground">
+        {[
+          profile.location,
+          profile.yearsExperience !== null
+            ? `${profile.yearsExperience} years of experience`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ") || "Professional profile"}
+      </p>
+      {profile.photoUrl && (
+        <Image
+          className="mt-4 h-24 w-24 rounded-full object-cover"
+          src={profile.photoUrl}
+          alt={`${profile.displayName} profile`}
+          width={96}
+          height={96}
+          unoptimized
+        />
+      )}
+      <h1 className="mt-2 text-3xl font-semibold">{profile.displayName}</h1>
+      {profile.title && <p className="mt-2 text-lg">{profile.title}</p>}
+      {profile.biography && (
+        <p className="mt-4 whitespace-pre-wrap text-muted-foreground">
+          {profile.biography}
         </p>
-        {profile.photoUrl && (
-          <Image
-            className="mt-4 h-24 w-24 rounded-full object-cover"
-            src={profile.photoUrl}
-            alt={`${profile.displayName} profile`}
-            width={96}
-            height={96}
-            unoptimized
-          />
+      )}
+      <div className="mt-5 flex flex-wrap gap-4 text-sm underline">
+        {profile.githubUrl && (
+          <a href={profile.githubUrl} rel="noreferrer noopener">
+            GitHub
+          </a>
         )}
-        <h1 className="mt-2 text-3xl font-semibold">{profile.displayName}</h1>
-        {profile.title && <p className="mt-2 text-lg">{profile.title}</p>}
-        {profile.biography && (
-          <p className="mt-4 whitespace-pre-wrap text-muted-foreground">
-            {profile.biography}
-          </p>
+        {profile.linkedinUrl && (
+          <a href={profile.linkedinUrl} rel="noreferrer noopener">
+            LinkedIn
+          </a>
         )}
-        <div className="mt-5 flex flex-wrap gap-4 text-sm underline">
-          {profile.githubUrl && (
-            <a href={profile.githubUrl} rel="noreferrer noopener">
-              GitHub
-            </a>
-          )}
-          {profile.linkedinUrl && (
-            <a href={profile.linkedinUrl} rel="noreferrer noopener">
-              LinkedIn
-            </a>
-          )}
-          {profile.websiteUrl && (
-            <a href={profile.websiteUrl} rel="noreferrer noopener">
-              Website
-            </a>
-          )}
-        </div>
-      </header>
+        {profile.websiteUrl && (
+          <a href={profile.websiteUrl} rel="noreferrer noopener">
+            Website
+          </a>
+        )}
+        {profile.contactEmail && (
+          <a href={`mailto:${encodeURIComponent(profile.contactEmail)}`}>
+            Contact
+          </a>
+        )}
+      </div>
+    </header>
+  );
+  const content = {
+    skills: profile.skills.length > 0 && (
       <section>
         <h2 className="text-xl font-semibold">Skills</h2>
         <ul className="mt-3 flex flex-wrap gap-2">
@@ -161,6 +174,8 @@ export function PublicDeveloperProfile({ publicId }: { publicId: string }) {
           ))}
         </ul>
       </section>
+    ),
+    experience: profile.experiences.length > 0 && (
       <section>
         <h2 className="text-xl font-semibold">Experience</h2>
         <div className="mt-3 space-y-3">
@@ -183,6 +198,8 @@ export function PublicDeveloperProfile({ publicId }: { publicId: string }) {
           ))}
         </div>
       </section>
+    ),
+    projects: profile.projects.length > 0 && (
       <section>
         <h2 className="text-xl font-semibold">Projects</h2>
         <div className="mt-3 grid gap-3 md:grid-cols-2">
@@ -218,49 +235,73 @@ export function PublicDeveloperProfile({ publicId }: { publicId: string }) {
                   Live project
                 </a>
               )}
+              {item.repositoryUrl && (
+                <a
+                  className="mt-2 inline-block text-sm underline"
+                  href={item.repositoryUrl}
+                  rel="noreferrer noopener"
+                >
+                  Repository
+                </a>
+              )}
             </article>
           ))}
         </div>
       </section>
-      {profile.education.length > 0 && (
-        <section>
-          <h2 className="text-xl font-semibold">Education</h2>
-          <ul className="mt-3 space-y-2">
-            {profile.education.map((item) => (
-              <li key={`${item.institution}-${item.course}`}>
-                {item.course} · {item.institution}
-                {item.degree ? ` · ${item.degree}` : ""}
-                {item.isInProgress ? " (in progress)" : ""}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {profile.certifications.length > 0 && (
-        <section>
-          <h2 className="text-xl font-semibold">Certifications</h2>
-          <ul className="mt-3 space-y-2">
-            {profile.certifications.map((item) => (
-              <li key={`${item.name}-${item.issuingInstitution}`}>
-                {item.name} · {item.issuingInstitution}
-                {item.credentialUrl ? (
-                  <>
-                    {" "}
-                    ·{" "}
-                    <a
-                      className="underline"
-                      href={item.credentialUrl}
-                      rel="noreferrer noopener"
-                    >
-                      Credential
-                    </a>
-                  </>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+    ),
+    education: profile.education.length > 0 && (
+      <section>
+        <h2 className="text-xl font-semibold">Education</h2>
+        <ul className="mt-3 space-y-2">
+          {profile.education.map((item) => (
+            <li key={`${item.institution}-${item.course}`}>
+              {item.course} · {item.institution}
+              {item.degree ? ` · ${item.degree}` : ""}
+              {item.isInProgress ? " (in progress)" : ""}
+            </li>
+          ))}
+        </ul>
+      </section>
+    ),
+    certifications: profile.certifications.length > 0 && (
+      <section>
+        <h2 className="text-xl font-semibold">Certifications</h2>
+        <ul className="mt-3 space-y-2">
+          {profile.certifications.map((item) => (
+            <li key={`${item.name}-${item.issuingInstitution}`}>
+              {item.name} · {item.issuingInstitution}
+              {item.credentialUrl ? (
+                <>
+                  {" "}
+                  ·{" "}
+                  <a
+                    className="underline"
+                    href={item.credentialUrl}
+                    rel="noreferrer noopener"
+                  >
+                    Credential
+                  </a>
+                </>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </section>
+    ),
+  };
+  const sectionOrder = [
+    ...new Set([...(profile.sections ?? []), ...Object.keys(content)]),
+  ];
+  return (
+    <main className="mx-auto max-w-4xl space-y-8 p-6 md:p-10">
+      {header}
+      {sectionOrder
+        .filter((section): section is keyof typeof content =>
+          Object.hasOwn(content, section),
+        )
+        .map((section) => (
+          <Fragment key={section}>{content[section]}</Fragment>
+        ))}
     </main>
   );
 }

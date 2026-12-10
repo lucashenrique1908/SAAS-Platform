@@ -139,7 +139,10 @@ export class DeveloperFilesService {
 
   async getPublicFile(publicId: string, fileId: string) {
     const profile = await this.profiles.findOne({
-      where: { publicId, isPublic: true },
+      where: [
+        { publicId, isPublic: true },
+        { shareId: publicId, isPublic: false },
+      ],
     });
     if (!profile) throw new NotFoundException('File not found.');
     const publicFields = new Set(profile.publicFields ?? []);

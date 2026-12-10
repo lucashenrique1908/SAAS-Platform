@@ -1,6 +1,7 @@
 import { Transform } from 'class-transformer';
 import {
   IsEmail,
+  IsIn,
   IsOptional,
   IsString,
   IsUrl,
@@ -17,6 +18,10 @@ export class CreateOrganizationDto {
   @MinLength(2)
   @MaxLength(120)
   name!: string;
+
+  @IsOptional()
+  @IsIn(['personal', 'business'])
+  workspaceKind?: 'personal' | 'business';
 
   @Transform(emptyToNull)
   @IsOptional()

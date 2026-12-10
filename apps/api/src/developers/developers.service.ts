@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { randomUUID } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { Organization } from '../organizations/organization.entity.js';
 import { OrganizationMembership } from '../organizations/organization-membership.entity.js';
@@ -67,14 +68,11 @@ export class DevelopersService {
     });
     if (!membership) throw new NotFoundException('Organization not found.');
 
-    let profile = await this.profiles.findOne({
-      where: { organizationId, userId },
-    });
-    if (profile) {
-      Object.assign(profile, input);
-      return this.profiles.save(profile);
-    }
-    profile = this.profiles.create({
+    const { visibility, isPublic, ...fields } = input;
+    const requestedVisibility =
+      visibility ??
+      (isPublic == null ? undefined : isPublic ? 'public' : 'private');
+    const defaults = {
       organizationId,
       userId,
       displayName: input.displayName,
@@ -86,12 +84,31 @@ export class DevelopersService {
       githubUrl: input.githubUrl ?? null,
       linkedinUrl: input.linkedinUrl ?? null,
       websiteUrl: input.websiteUrl ?? null,
-      isPublic: input.isPublic ?? false,
+      isPublic: false,
+      shareId: null,
       publicFields: input.publicFields ?? [],
       photoFileId: null,
-    });
+    } satisfies Partial<DeveloperProfile>;
     try {
-      return await this.profiles.save(profile);
+      return await this.profiles.manager.transaction(async (manager) => {
+        const profiles = manager.getRepository(DeveloperProfile);
+        const profile =
+          (await profiles.findOne({
+            where: { organizationId, userId },
+            lock: { mode: 'pessimistic_write' },
+          })) ?? profiles.create(defaults);
+        Object.assign(profile, fields);
+        profile.recruitmentContact ??= false;
+        profile.portfolioSections ??= [];
+        if (requestedVisibility) {
+          profile.isPublic = requestedVisibility === 'public';
+          profile.shareId =
+            requestedVisibility === 'link'
+              ? (profile.shareId ?? randomUUID())
+              : null;
+        }
+        return profiles.save(profile);
+      });
     } catch (error) {
       if ((error as { code?: string }).code === '23505') {
         throw new ConflictException('A developer profile already exists.');
@@ -367,10 +384,12 @@ export class DevelopersService {
   }
 
   async searchMembers(
-    organizationId: string,
+    organizationId: string | null,
     query: {
       q?: string;
       skill?: string;
+      technology?: string;
+      availability?: string;
       language?: string;
       location?: string;
       minYearsExperience?: number;
@@ -398,50 +417,96 @@ export class DevelopersService {
         'profile.title',
         'profile.location',
         'profile.availability',
+        'profile.publicFields',
       ])
-      .where('profile.organizationId = :organizationId', { organizationId })
+      .where(
+        organizationId === null
+          ? 'EXISTS (SELECT 1 FROM organizations o WHERE o.id=profile.organizationId AND o.is_active)'
+          : 'profile.organizationId = :organizationId',
+        organizationId === null ? {} : { organizationId },
+      )
+      .andWhere('profile.isPublic = true')
       .andWhere(
         'EXISTS (SELECT 1 FROM organization_memberships member WHERE member.organization_id = profile.organization_id AND member.user_id = profile.user_id)',
+      )
+      .andWhere(
+        'EXISTS (SELECT 1 FROM users u WHERE u.id=profile.user_id AND u.is_active)',
       );
+    if (query.availability) {
+      builder.andWhere(
+        "jsonb_exists(profile.publicFields, 'availability') AND profile.availability=:availability",
+        { availability: query.availability },
+      );
+    }
+    if (query.technology?.trim()) {
+      builder.andWhere(
+        `jsonb_exists(profile.publicFields, 'projects') AND EXISTS (
+        SELECT 1 FROM developer_projects p CROSS JOIN LATERAL jsonb_array_elements_text(p.technologies) tech(name)
+        WHERE p.profile_id=profile.id AND p.is_public AND tech.name ILIKE :technology
+      )`,
+        { technology: `%${query.technology.trim()}%` },
+      );
+    }
     if (query.q?.trim()) {
       builder.andWhere(
-        '(profile.displayName ILIKE :term OR profile.title ILIKE :term)',
+        "(profile.displayName ILIKE :term OR (jsonb_exists(profile.publicFields, 'title') AND profile.title ILIKE :term))",
         { term: `%${query.q.trim()}%` },
       );
     }
     if (query.skill?.trim()) {
+      builder.andWhere("jsonb_exists(profile.publicFields, 'skills')");
       builder.andWhere(
         `EXISTS (SELECT 1 FROM developer_skills skill WHERE skill.profile_id = profile.id AND skill.kind = 'technical' AND skill.name ILIKE :skill)`,
         { skill: `%${query.skill.trim()}%` },
       );
     }
     if (query.language?.trim()) {
+      builder.andWhere("jsonb_exists(profile.publicFields, 'skills')");
       builder.andWhere(
         `EXISTS (SELECT 1 FROM developer_skills language WHERE language.profile_id = profile.id AND language.kind = 'language' AND language.name ILIKE :language)`,
         { language: `%${query.language.trim()}%` },
       );
     }
     if (query.location?.trim()) {
+      builder.andWhere("jsonb_exists(profile.publicFields, 'location')");
       builder.andWhere('profile.location ILIKE :location', {
         location: `%${query.location.trim()}%`,
       });
     }
     if (query.minYearsExperience !== undefined) {
+      builder.andWhere("jsonb_exists(profile.publicFields, 'yearsExperience')");
       builder.andWhere('profile.yearsExperience >= :minYearsExperience', {
         minYearsExperience: query.minYearsExperience,
       });
     }
     if (query.maxYearsExperience !== undefined) {
+      builder.andWhere("jsonb_exists(profile.publicFields, 'yearsExperience')");
       builder.andWhere('profile.yearsExperience <= :maxYearsExperience', {
         maxYearsExperience: query.maxYearsExperience,
       });
     }
     const [profiles, total] = await builder
-      .orderBy('profile.displayName', 'ASC')
+      .orderBy({ 'profile.displayName': 'ASC', 'profile.publicId': 'ASC' })
       .skip((page - 1) * pageSize)
       .take(pageSize)
       .getManyAndCount();
-    return { data: profiles, page, pageSize, total };
+    return {
+      data: profiles.map((profile) => {
+        const shared = new Set(profile.publicFields);
+        return {
+          publicId: profile.publicId,
+          displayName: profile.displayName,
+          title: shared.has('title') ? profile.title : null,
+          location: shared.has('location') ? profile.location : null,
+          availability: shared.has('availability')
+            ? profile.availability
+            : null,
+        };
+      }),
+      page,
+      pageSize,
+      total,
+    };
   }
 
   async searchProjects(
@@ -459,6 +524,8 @@ export class DevelopersService {
       .createQueryBuilder('project')
       .innerJoin(DeveloperProfile, 'profile', 'profile.id = project.profileId')
       .where('profile.organizationId = :organizationId', { organizationId })
+      .andWhere('profile.isPublic = true AND project.isPublic = true')
+      .andWhere("jsonb_exists(profile.publicFields, 'projects')")
       .andWhere(
         'EXISTS (SELECT 1 FROM organization_memberships member WHERE member.organization_id = profile.organization_id AND member.user_id = profile.user_id)',
       );
@@ -569,7 +636,10 @@ export class DevelopersService {
 
   async getPublicProfile(publicId: string) {
     const profile = await this.profiles.findOne({
-      where: { publicId, isPublic: true },
+      where: [
+        { publicId, isPublic: true },
+        { shareId: publicId, isPublic: false },
+      ],
     });
     if (!profile) throw new NotFoundException('Developer profile not found.');
     const [organization, membership] = await Promise.all([
@@ -623,7 +693,7 @@ export class DevelopersService {
           : Promise.resolve([]),
       ]);
     return {
-      publicId: profile.publicId,
+      publicId,
       displayName: profile.displayName,
       title: fields.has('title') ? profile.title : null,
       biography: fields.has('biography') ? profile.biography : null,
@@ -635,9 +705,14 @@ export class DevelopersService {
       githubUrl: fields.has('links') ? profile.githubUrl : null,
       linkedinUrl: fields.has('links') ? profile.linkedinUrl : null,
       websiteUrl: fields.has('links') ? profile.websiteUrl : null,
+      contactEmail: fields.has('contact')
+        ? profile.portfolioContactEmail
+        : null,
+      accent: profile.portfolioAccent,
+      sections: profile.portfolioSections,
       photoUrl:
         fields.has('photo') && profile.photoFileId
-          ? `/api/developers/${profile.publicId}/files/${profile.photoFileId}`
+          ? `/api/developers/${publicId}/files/${profile.photoFileId}`
           : null,
       skills: skills.map(
         ({
@@ -745,7 +820,7 @@ export class DevelopersService {
           description,
           problemSolved,
           coverUrl: coverFileId
-            ? `/api/developers/${profile.publicId}/files/${coverFileId}`
+            ? `/api/developers/${publicId}/files/${coverFileId}`
             : null,
           technologies,
           liveUrl,
@@ -765,81 +840,11 @@ export class DevelopersService {
 
   async getOrganizationProfile(organizationId: string, publicId: string) {
     const profile = await this.profiles.findOne({
-      where: { organizationId, publicId },
-    });
-    if (!profile) throw new NotFoundException('Developer profile not found.');
-    const membership = await this.memberships.findOne({
-      where: { organizationId, userId: profile.userId },
+      where: { organizationId, publicId, isPublic: true },
       select: { id: true },
     });
-    if (!membership)
-      throw new NotFoundException('Developer profile not found.');
-    const [skills, experiences, education, certifications, projects] =
-      await Promise.all([
-        this.skills.find({
-          where: { profileId: profile.id },
-          order: { kind: 'ASC', name: 'ASC' },
-        }),
-        this.experiences.find({
-          where: { profileId: profile.id },
-          order: { startDate: 'DESC' },
-        }),
-        this.education.find({
-          where: { profileId: profile.id },
-          order: { startDate: 'DESC' },
-        }),
-        this.certifications.find({
-          where: { profileId: profile.id },
-          order: { issueDate: 'DESC' },
-        }),
-        this.projects.find({
-          where: { profileId: profile.id },
-          order: { isFeatured: 'DESC', displayOrder: 'ASC' },
-        }),
-      ]);
-    return {
-      publicId: profile.publicId,
-      displayName: profile.displayName,
-      title: profile.title,
-      biography: profile.biography,
-      location: profile.location,
-      availability: profile.availability,
-      githubUrl: profile.githubUrl,
-      linkedinUrl: profile.linkedinUrl,
-      websiteUrl: profile.websiteUrl,
-      skills,
-      experiences,
-      education,
-      certifications: certifications.map((item) => ({
-        id: item.id,
-        name: item.name,
-        issuingInstitution: item.issuingInstitution,
-        issueDate: item.issueDate,
-        expirationDate: item.expirationDate,
-        credentialUrl: item.credentialUrl,
-        createdAt: item.createdAt,
-        updatedAt: item.updatedAt,
-      })),
-      projects: projects.map((item) => ({
-        id: item.id,
-        name: item.name,
-        description: item.description,
-        problemSolved: item.problemSolved,
-        technologies: item.technologies,
-        liveUrl: item.liveUrl,
-        repositoryUrl: item.repositoryUrl,
-        startDate: item.startDate,
-        completionDate: item.completionDate,
-        status: item.status,
-        memberRole: item.memberRole,
-        projectType: item.projectType,
-        mainFeatures: item.mainFeatures,
-        isFeatured: item.isFeatured,
-        displayOrder: item.displayOrder,
-        createdAt: item.createdAt,
-        updatedAt: item.updatedAt,
-      })),
-    };
+    if (!profile) throw new NotFoundException('Developer profile not found.');
+    return this.getPublicProfile(publicId);
   }
 
   private async findOwnedRecord<T extends { id: string; profileId: string }>(

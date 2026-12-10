@@ -102,6 +102,7 @@ export class OrganizationsService {
       const organization = manager.getRepository(Organization).create({
         ...this.normalizeOrganizationInput(input),
         name: input.name.trim(),
+        workspaceKind: input.workspaceKind ?? 'business',
         slug: await this.uniqueSlug(
           manager.getRepository(Organization),
           input.name,
@@ -1031,6 +1032,7 @@ export class OrganizationsService {
       id,
       name,
       slug,
+      workspaceKind: organization.workspaceKind,
       description,
       logoUrl,
       contactEmail,

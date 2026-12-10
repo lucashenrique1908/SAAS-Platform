@@ -26,7 +26,12 @@ export default function WorkspaceDashboardPage() {
     <div className="mx-auto max-w-6xl space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm text-muted-foreground">{organization.name}</p>
+          <p className="text-sm text-muted-foreground">
+            {organization.name} ·{" "}
+            {organization.workspaceKind === "personal"
+              ? "Personal workspace"
+              : "Business workspace"}
+          </p>
           <h1 className="mt-1 text-3xl font-semibold">
             Welcome, {profile.email.split("@")[0]}
           </h1>

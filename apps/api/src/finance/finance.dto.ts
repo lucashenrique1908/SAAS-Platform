@@ -56,3 +56,10 @@ export class FinanceVoidDto {
   @IsUUID() requestKey!: string;
   @IsString() @Length(1, 500) reason!: string;
 }
+
+export class FinanceSettlementDto {
+  @IsUUID() requestKey!: string;
+  @IsInt() @Min(1) @Max(1000000000) amountCents!: number;
+  @Matches(/^\d{4}-\d{2}-\d{2}$/) date!: string;
+  @IsOptional() @IsString() @Length(1, 80) method?: string;
+}

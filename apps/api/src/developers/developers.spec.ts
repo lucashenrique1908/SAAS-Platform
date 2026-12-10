@@ -44,7 +44,14 @@ describe('developer roadmap ownership and validation', () => {
   };
   const service = new DeveloperRoadmapsService(
     ownProfile as never,
-    rows as never,
+    {
+      ...rows,
+      manager: {
+        transaction: async <T>(
+          work: (manager: { getRepository: () => typeof rows }) => Promise<T>,
+        ) => work({ getRepository: () => rows }),
+      },
+    } as never,
   );
 
   it('creates a manual roadmap scoped to the caller profile', async () => {
@@ -63,6 +70,7 @@ describe('developer roadmap ownership and validation', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(rows.findOne).toHaveBeenCalledWith({
       where: { id: 'foreign-id', profileId: 'profile-a' },
+      lock: { mode: 'pessimistic_write' },
     });
   });
 

@@ -1,5 +1,8 @@
 import Link from "next/link";
-import { DeveloperDashboardSummary } from "@/components/developer/developer-dashboard-summary";
+import {
+  DeveloperDashboardSummary,
+  DeveloperWorkOverview,
+} from "@/components/developer/developer-dashboard-summary";
 
 export default async function DeveloperDashboard({
   params,
@@ -9,6 +12,8 @@ export default async function DeveloperDashboard({
   const { slug } = await params;
   const base = `/workspace/${encodeURIComponent(slug)}/developer`;
   const sections = [
+    ["Recruitment", "Find openings and manage applications.", "recruitment"],
+    ["Freelance", "Manage work projects, clients and tasks.", "freelance"],
     [
       "Professional profile",
       "Manage visibility and professional links.",
@@ -43,6 +48,11 @@ export default async function DeveloperDashboard({
     ],
     ["CV builder", "Create an editable CV summary and print it as PDF.", "cv"],
     [
+      "Applications",
+      "Track opportunities, stages and next steps.",
+      "applications",
+    ],
+    [
       "Learning roadmap",
       "Plan learning goals and track milestones.",
       "roadmap",
@@ -60,6 +70,7 @@ export default async function DeveloperDashboard({
         </p>
       </header>
       <DeveloperDashboardSummary slug={slug} />
+      <DeveloperWorkOverview key={slug} slug={slug} />
       <nav
         aria-label="Developer module sections"
         className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"

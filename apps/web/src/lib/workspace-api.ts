@@ -6,6 +6,7 @@ export type WorkspaceData = {
     id: string;
     name: string;
     slug: string;
+    workspaceKind: "personal" | "business";
     description: string | null;
     logoUrl: string | null;
     contactEmail: string | null;

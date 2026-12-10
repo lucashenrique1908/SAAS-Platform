@@ -54,6 +54,9 @@ export function OrganizationForm({
     },
   );
   const [error, setError] = useState("");
+  const [workspaceKind, setWorkspaceKind] = useState<"personal" | "business">(
+    "business",
+  );
   const [busy, setBusy] = useState(false);
   const [slugValue, setSlugValue] = useState("");
   const [slugSuggestions, setSlugSuggestions] = useState<string[]>([]);
@@ -85,7 +88,7 @@ export function OrganizationForm({
       if (onboarding) {
         const result = await organizationRequest<{ slug: string }>("", {
           method: "POST",
-          body: JSON.stringify(values),
+          body: JSON.stringify({ ...values, workspaceKind }),
         });
         router.push(`/workspace/${result.slug}`);
       } else {
@@ -138,6 +141,23 @@ export function OrganizationForm({
 
   return (
     <form className="space-y-5" onSubmit={(event) => void submit(event)}>
+      {onboarding && (
+        <label className="grid gap-2 text-sm font-medium">
+          Workspace type
+          <select
+            className="h-10 rounded-md border bg-background px-3"
+            value={workspaceKind}
+            onChange={(event) =>
+              setWorkspaceKind(
+                event.target.value === "personal" ? "personal" : "business",
+              )
+            }
+          >
+            <option value="business">Business</option>
+            <option value="personal">Personal</option>
+          </select>
+        </label>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         {fields
           .filter(([key]) => isOwner || key !== "name")

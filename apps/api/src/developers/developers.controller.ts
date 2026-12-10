@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseUUIDPipe,
   Post,
@@ -40,6 +41,19 @@ import {
 import { DeveloperAiService } from './developer-ai.service.js';
 import { DeveloperRoadmapsService } from './developer-roadmaps.service.js';
 import { DeveloperJobsService } from './developer-jobs.service.js';
+import { DeveloperResumesService } from './developer-resumes.service.js';
+import { DeveloperResumeDto } from './dto/developer-resume.dto.js';
+import {
+  DeveloperApplicationDto,
+  DeveloperApplicationFiltersDto,
+} from './dto/developer-application.dto.js';
+import { DeveloperApplicationsService } from './developer-applications.service.js';
+import {
+  LearningPreferencesDto,
+  SuggestedPlanDto,
+  StudyQuizDto,
+  StudyAttemptDto,
+} from './dto/developer-learning.dto.js';
 
 @Controller('organizations/:slug/developer')
 @UseGuards(OrganizationAccessGuard, DeveloperModuleAccessGuard)
@@ -50,7 +64,107 @@ export class DevelopersController {
     private readonly ai: DeveloperAiService,
     private readonly roadmaps: DeveloperRoadmapsService,
     private readonly jobs: DeveloperJobsService,
+    private readonly resumes: DeveloperResumesService,
+    private readonly applications: DeveloperApplicationsService,
   ) {}
+
+  @Get('applications')
+  listApplications(
+    @Req() request: AuthenticatedRequest,
+    @Query() filters: DeveloperApplicationFiltersDto,
+  ) {
+    return this.applications.list(
+      request.organization!.id,
+      request.authUser!.id,
+      filters,
+    );
+  }
+
+  @Get('applications/:id/history')
+  applicationHistory(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.applications.history(
+      request.organization!.id,
+      request.authUser!.id,
+      id,
+    );
+  }
+
+  @Post('applications')
+  @RequireModulePermissions('developer:write')
+  createApplication(
+    @Req() request: AuthenticatedRequest,
+    @Body() input: DeveloperApplicationDto,
+  ) {
+    return this.applications.save(
+      request.organization!.id,
+      request.authUser!.id,
+      input,
+    );
+  }
+
+  @Put('applications/:id')
+  @RequireModulePermissions('developer:write')
+  updateApplication(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: DeveloperApplicationDto,
+  ) {
+    return this.applications.save(
+      request.organization!.id,
+      request.authUser!.id,
+      input,
+      id,
+    );
+  }
+
+  @Get('resumes')
+  listResumes(@Req() request: AuthenticatedRequest) {
+    return this.resumes.list(request.organization!.id, request.authUser!.id);
+  }
+
+  @Post('resumes')
+  @RequireModulePermissions('developer:write')
+  createResume(
+    @Req() request: AuthenticatedRequest,
+    @Body() input: DeveloperResumeDto,
+  ) {
+    return this.resumes.create(
+      request.organization!.id,
+      request.authUser!.id,
+      input,
+    );
+  }
+
+  @Put('resumes/:id')
+  @RequireModulePermissions('developer:write')
+  updateResume(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: DeveloperResumeDto,
+  ) {
+    return this.resumes.update(
+      request.organization!.id,
+      request.authUser!.id,
+      id,
+      input,
+    );
+  }
+
+  @Delete('resumes/:id')
+  @RequireModulePermissions('developer:write')
+  removeResume(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.resumes.remove(
+      request.organization!.id,
+      request.authUser!.id,
+      id,
+    );
+  }
 
   @Post('cv/summary')
   @RequireModulePermissions('developer:write')
@@ -136,6 +250,94 @@ export class DevelopersController {
   @Get('roadmaps')
   listRoadmaps(@Req() request: AuthenticatedRequest) {
     return this.roadmaps.list(request.organization!.id, request.authUser!.id);
+  }
+
+  @Get('learning')
+  learning(@Req() req: AuthenticatedRequest) {
+    return this.roadmaps.learning(req.organization!.id, req.authUser!.id);
+  }
+
+  @Put('learning/preferences')
+  @RequireModulePermissions('developer:write')
+  learningPreferences(
+    @Req() req: AuthenticatedRequest,
+    @Body() input: LearningPreferencesDto,
+  ) {
+    return this.roadmaps.setRecommendations(
+      req.organization!.id,
+      req.authUser!.id,
+      input.recommendations,
+    );
+  }
+
+  @Post('learning/suggested-plans')
+  @RequireModulePermissions('developer:write')
+  suggestedPlan(
+    @Req() req: AuthenticatedRequest,
+    @Body() input: SuggestedPlanDto,
+  ) {
+    return this.roadmaps.suggestPlan(
+      req.organization!.id,
+      req.authUser!.id,
+      input.goal,
+    );
+  }
+
+  @Get('learning/quizzes')
+  quizzes(@Req() req: AuthenticatedRequest) {
+    return this.roadmaps.quizzes(req.organization!.id, req.authUser!.id);
+  }
+
+  @Post('learning/quizzes')
+  @RequireModulePermissions('developer:write')
+  createQuiz(@Req() req: AuthenticatedRequest, @Body() input: StudyQuizDto) {
+    return this.roadmaps.saveQuiz(
+      req.organization!.id,
+      req.authUser!.id,
+      input,
+    );
+  }
+
+  @Put('learning/quizzes/:id')
+  @RequireModulePermissions('developer:write')
+  editQuiz(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: StudyQuizDto,
+  ) {
+    return this.roadmaps.saveQuiz(
+      req.organization!.id,
+      req.authUser!.id,
+      input,
+      id,
+    );
+  }
+
+  @Post('learning/quizzes/:id/attempts')
+  @RequireModulePermissions('developer:write')
+  quizAttempt(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: StudyAttemptDto,
+  ) {
+    return this.roadmaps.attemptQuiz(
+      req.organization!.id,
+      req.authUser!.id,
+      id,
+      input.answers,
+    );
+  }
+
+  @Get('learning/quizzes/:id/attempts')
+  quizHistory(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.roadmaps.quizHistory(
+      req.organization!.id,
+      req.authUser!.id,
+      id,
+    );
   }
 
   @Post('roadmaps')
@@ -246,6 +448,11 @@ export class DevelopersController {
     @Query() query: DeveloperSearchQueryDto,
   ) {
     return this.developers.searchProjects(request.organization!.id, query);
+  }
+
+  @Get('search/professionals')
+  searchProfessionals(@Query() query: DeveloperSearchQueryDto) {
+    return this.developers.searchMembers(null, query);
   }
 
   @Get('profile')
@@ -631,7 +838,8 @@ export class PublicDevelopersController {
 
   @Get(':publicId')
   @Public()
-  getPublicProfile(@Param('publicId') publicId: string) {
+  @Header('Cache-Control', 'no-store')
+  getPublicProfile(@Param('publicId', ParseUUIDPipe) publicId: string) {
     return this.developers.getPublicProfile(publicId);
   }
 
