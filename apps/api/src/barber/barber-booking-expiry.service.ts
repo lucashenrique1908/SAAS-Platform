@@ -5,6 +5,7 @@ import {
   type OnModuleInit,
 } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
+import { lockSchedule } from '../scheduling/schedule-lock.js';
 import { BarberAppointment } from './barber.entities.js';
 import { BarberNotificationEventsService } from './barber-notification-events.service.js';
 
@@ -41,10 +42,7 @@ export class BarberBookingExpiryService
   }
 
   async lockAndExpire(manager: EntityManager, organizationId: string) {
-    await manager.query(
-      'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
-      [`barber-scheduling:${organizationId}`],
-    );
+    await lockSchedule(manager, 'barber-scheduling', organizationId);
     const expired = await manager.query<{ id: string }[]>(
       `
       WITH changed AS (

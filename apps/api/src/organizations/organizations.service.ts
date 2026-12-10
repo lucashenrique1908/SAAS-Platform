@@ -37,12 +37,17 @@ import {
   slugifyOrganizationName,
 } from './organization-slug.utils.js';
 import type { CreateOrganizationDto } from './dto/create-organization.dto.js';
+import {
+  operationalModules,
+  WorkspaceCapabilities,
+} from './workspace-capabilities.js';
 import type { UpdateOrganizationDto } from './dto/update-organization.dto.js';
 
 const INVITATION_DURATION_MS = 3 * 24 * 60 * 60 * 1000;
-const MODULE_PERMISSIONS = new Set(
-  ORGANIZATION_MODULES.flatMap((key) => [`${key}:read`, `${key}:write`]),
-);
+const MODULE_PERMISSIONS = new Set([
+  ...ORGANIZATION_MODULES.flatMap((key) => [key + ':read', key + ':write']),
+  'contacts:read',
+]);
 const EDITABLE_FIELDS = [
   'description',
   'logoUrl',
@@ -72,6 +77,7 @@ export class OrganizationsService {
     @InjectRepository(AuthSession)
     private readonly sessions: Repository<AuthSession>,
     private readonly emailService: TransactionalEmailService,
+    private readonly capabilities: WorkspaceCapabilities,
   ) {}
 
   async list(userId: string) {
@@ -169,7 +175,17 @@ export class OrganizationsService {
       role: membership.role,
       permissions: membership.permissions,
       membersCount,
-      modules: modules.map(({ key, enabled }) => ({ key, enabled })),
+      capabilities: await this.capabilities.list(
+        organization.id,
+        organization.workspaceKind,
+        membership,
+        modules,
+      ),
+      modules: modules.map(({ key, enabled }) => ({
+        key,
+        enabled,
+        operational: operationalModules.has(key),
+      })),
       activity: activity.map(({ id, type, details, createdAt, actor }) => ({
         id,
         type,
@@ -604,6 +620,15 @@ export class OrganizationsService {
         throw new ForbiddenException(
           'Admins can manage permissions for members only.',
         );
+      if (
+        actor.role !== 'owner' &&
+        target.permissions.includes('contacts:read') !==
+          permissions.includes('contacts:read')
+      ) {
+        throw new ForbiddenException(
+          'Only the Owner can change shared contact access.',
+        );
+      }
       target.permissions = [...new Set(permissions)];
       await manager.getRepository(OrganizationMembership).save(target);
       await this.record(

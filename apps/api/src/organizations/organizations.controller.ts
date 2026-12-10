@@ -28,11 +28,18 @@ import {
   SetModuleStateDto,
   TransferOwnershipDto,
 } from './dto/organization-action.dto.js';
+import {
+  WorkspaceCapabilities,
+  WorkspaceCapabilityDto,
+} from './workspace-capabilities.js';
 import { ORGANIZATION_MODULES } from './organization-module.entity.js';
 
 @Controller('organizations')
 export class OrganizationsController {
-  constructor(private readonly organizations: OrganizationsService) {}
+  constructor(
+    private readonly organizations: OrganizationsService,
+    private readonly capabilities: WorkspaceCapabilities,
+  ) {}
 
   @Get()
   list(@Req() request: AuthenticatedRequest) {
@@ -73,6 +80,22 @@ export class OrganizationsController {
     @Param('slug') slug: string,
   ) {
     return this.organizations.getBySlug(request.authUser!.id, slug);
+  }
+
+  @Patch(':slug/capabilities/:key')
+  @UseGuards(OrganizationAccessGuard)
+  @RequireOrganizationRoles('owner')
+  configureCapability(
+    @Req() request: AuthenticatedRequest,
+    @Param('key') key: string,
+    @Body() input: WorkspaceCapabilityDto,
+  ) {
+    return this.capabilities.configure(
+      request.organization!.id,
+      request.authUser!.id,
+      key,
+      input,
+    );
   }
 
   @Post(':slug/active')

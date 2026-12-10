@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { saveScheduleReservation } from '../scheduling/schedule-reservations.js';
 import { DevelopersService } from './developers.service.js';
 import type { DeveloperResumeDto } from './dto/developer-resume.dto.js';
 import type {
@@ -14,6 +15,8 @@ import type {
   VacancyDto,
 } from './dto/developer-recruitment.dto.js';
 
+const interviewSource = 'developer-interview';
+const interviewDurationMs = 30 * 60_000;
 const publicCriteria = `v.state='published' AND (v.closes_on IS NULL OR v.closes_on>=CURRENT_DATE)
   AND o.is_active AND o.workspace_kind='business' AND m.enabled`;
 const vacancyFields = `v.id,v.title,v.description,v.location,v.modality,v.contract_kind AS "contractKind",
@@ -230,16 +233,32 @@ export class DeveloperRecruitmentService {
   }
 
   async withdraw(workspace: string, user: string, id: string) {
-    const [updated] = await this.data.query<unknown[]>(
-      `WITH a AS (
-        UPDATE developer_recruitment_applications SET stage='withdrawn',interview_at=NULL
-        WHERE applicant_workspace=$1 AND applicant_id=$2 AND id=$3 AND stage<>'withdrawn' RETURNING id
-      ) INSERT INTO developer_recruitment_history(application_id,author_id,stage)
-        SELECT id,$2,'withdrawn' FROM a RETURNING sequence`,
-      [workspace, user, id],
-    );
-    if (!updated) throw new NotFoundException('Active application not found.');
-    return { success: true };
+    return this.data.transaction(async (manager) => {
+      const [updated] = await manager.query<{ organizationId: string }[]>(
+        `WITH a AS (
+          UPDATE developer_recruitment_applications SET stage='withdrawn',interview_at=NULL
+          WHERE applicant_workspace=$1 AND applicant_id=$2 AND id=$3 AND stage<>'withdrawn'
+          RETURNING id,organization_id
+        ), history AS (
+          INSERT INTO developer_recruitment_history(application_id,author_id,stage)
+          SELECT id,$2,'withdrawn' FROM a
+        )
+        SELECT organization_id AS "organizationId" FROM a`,
+        [workspace, user, id],
+      );
+      if (!updated)
+        throw new NotFoundException('Active application not found.');
+      await saveScheduleReservation(
+        manager,
+        {
+          organizationId: updated.organizationId,
+          source: interviewSource,
+          sourceId: id,
+        },
+        null,
+      );
+      return { success: true };
+    });
   }
 
   applicants(organization: string, vacancy: string, page: number) {
@@ -286,16 +305,30 @@ export class DeveloperRecruitmentService {
       throw new BadRequestException(
         'Provide an interview time only for the interview stage.',
       );
-    const [saved] = await this.data.query<unknown[]>(
-      `WITH a AS (
-        UPDATE developer_recruitment_applications SET stage=$4,interview_at=$5
-        WHERE organization_id=$1 AND id=$2 AND stage<>'withdrawn' RETURNING id,stage,interview_at
-      ) INSERT INTO developer_recruitment_history(application_id,author_id,stage,interview_at)
-        SELECT id,$3,stage,interview_at FROM a RETURNING sequence`,
-      [organization, id, user, input.stage, input.interviewAt ?? null],
-    );
-    if (!saved) throw new NotFoundException('Active application not found.');
-    return { success: true };
+    return this.data.transaction(async (manager) => {
+      const [saved] = await manager.query<unknown[]>(
+        `WITH a AS (
+          UPDATE developer_recruitment_applications SET stage=$4,interview_at=$5
+          WHERE organization_id=$1 AND id=$2 AND stage<>'withdrawn' RETURNING id,stage,interview_at
+        ) INSERT INTO developer_recruitment_history(application_id,author_id,stage,interview_at)
+          SELECT id,$3,stage,interview_at FROM a RETURNING sequence`,
+        [organization, id, user, input.stage, input.interviewAt ?? null],
+      );
+      if (!saved) throw new NotFoundException('Active application not found.');
+      const startsAt = input.interviewAt ? new Date(input.interviewAt) : null;
+      await saveScheduleReservation(
+        manager,
+        { organizationId: organization, source: interviewSource, sourceId: id },
+        startsAt
+          ? {
+              resourceId: user,
+              startsAt,
+              endsAt: new Date(startsAt.getTime() + interviewDurationMs),
+            }
+          : null,
+      );
+      return { success: true };
+    });
   }
 
   async note(

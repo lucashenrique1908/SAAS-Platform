@@ -1,6 +1,15 @@
 # Backlog de sprints futuras
 
+| Sprint | Planeamento                                                                                                                                  |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| 14     | Hairdresser e Dentist com reutilização das capacidades compartilhadas. Separar o domínio clínico.                                            |
+| 15     | Integrar fornecedores reais, credenciais, webhooks e processamento externo. [Backlog de integrações](SAAS_EXTERNAL_INTEGRATIONS_BACKLOG.md). |
+| 16     | Regressão global, fornecedores, segurança, privacidade, acessibilidade, concorrência, desempenho e recuperação.                              |
+| 17     | Documentação final, configuração de produção, alojamento, domínios, deploy, monitorização e procedimentos operacionais.                      |
+
 ## Fornecedores
+
+O portal de freelance usa um link revogável. A futura integração de comunicações deve preservar a revogação e a expiração e manter URLs de acesso fora de logs de envio e monitorização.
 
 Avaliar as opções, custos, substituição, operação e requisitos técnicos do inventário. [Preparação de fornecedores](SAAS_EXTERNAL_PROVIDERS_READINESS.md)
 
@@ -15,7 +24,7 @@ O código atual inclui proteção de origem/CSRF, autorização do workspace, to
 
 ## Expansão vertical
 
-Hairdresser e Personal Trainer podem reutilizar política de publicação, disponibilidade, identidade, contratos de adaptador, cálculos e componentes de seleção. Dentist pode usar o mesmo agendamento administrativo com um domínio clínico separado. O Developer continua independente da agenda. A expansão do Developer e a criação dos restantes módulos exigem escopo próprio.
+Hairdresser e Personal Trainer podem reutilizar política de publicação, disponibilidade, identidade, contratos de adaptador, cálculos e componentes de seleção. Dentist pode usar o mesmo agendamento administrativo com um domínio clínico separado. O Developer já usa as reservas partilhadas para entrevistas. A Sprint 14 deve registar os adaptadores das novas verticais e manter o isolamento clínico de Dentist.
 
 ## Integração global
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { useWorkspace } from "@/components/workspace/workspace-shell";
 import { organizationRequest } from "@/lib/auth-api";
 
@@ -29,6 +30,7 @@ const moduleInfo = [
 
 export default function ModulesPage() {
   const workspace = useWorkspace();
+  const router = useRouter();
   const [busyKey, setBusyKey] = useState("");
   const [error, setError] = useState("");
   const { organization, role, modules } = workspace;
@@ -50,7 +52,7 @@ export default function ModulesPage() {
         `${encodeURIComponent(organization.slug)}/modules`,
         { method: "PATCH", body: JSON.stringify({ key, enabled }) },
       );
-      window.location.reload();
+      router.refresh();
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -73,9 +75,9 @@ export default function ModulesPage() {
       </header>
       <div className="space-y-3">
         {moduleInfo.map((module) => {
-          const enabled = modules.some(
-            (item) => item.key === module.key && item.enabled,
-          );
+          const state = modules.find((item) => item.key === module.key);
+          const enabled = Boolean(state?.enabled);
+          const operational = Boolean(state?.operational);
           return (
             <article
               className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card p-5"
@@ -87,21 +89,27 @@ export default function ModulesPage() {
                   {module.description}
                 </p>
                 <p className="mt-2 text-xs text-muted-foreground">
-                  {enabled ? "Active and available" : "Disabled"}
+                  {!operational
+                    ? "Planned"
+                    : enabled
+                      ? "Active and available"
+                      : "Disabled"}
                 </p>
               </div>
               <button
                 aria-pressed={enabled}
                 className={`rounded-md px-4 py-2 text-sm ${enabled ? "border" : "bg-primary text-primary-foreground"}`}
-                disabled={busyKey === module.key}
+                disabled={!operational || busyKey === module.key}
                 onClick={() => void toggle(module.key, !enabled)}
                 type="button"
               >
-                {busyKey === module.key
-                  ? "Saving…"
-                  : enabled
-                    ? "Disable"
-                    : "Enable"}
+                {!operational
+                  ? "Unavailable"
+                  : busyKey === module.key
+                    ? "Saving…"
+                    : enabled
+                      ? "Disable"
+                      : "Enable"}
               </button>
             </article>
           );

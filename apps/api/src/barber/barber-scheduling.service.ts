@@ -15,6 +15,7 @@ import {
   SelectQueryBuilder,
   type EntityManager,
 } from 'typeorm';
+import { availableScheduleSlots } from '../scheduling/schedule-availability.js';
 import { financialAggregate } from './barber-payment-totals.js';
 import type { OrganizationMembership } from '../organizations/organization-membership.entity.js';
 import {
@@ -31,7 +32,6 @@ import {
 import {
   APPOINTMENT_SLOT_MINUTES,
   appointmentDateTimeToInstant,
-  firstAppointmentSlotMinute,
   instantToLocalDateTime,
   localDateTimeToInstant,
   weekday,
@@ -843,69 +843,20 @@ export class BarberSchedulingService {
             )
             .getMany()
         : [];
-      for (const work of workingPeriods) {
-        for (const business of businessPeriods) {
-          const from = Math.max(
-            this.minutes(work.startTime),
-            this.minutes(business.startTime),
-          );
-          const to = Math.min(
-            this.minutes(work.endTime),
-            this.minutes(business.endTime),
-          );
-          for (
-            let minute = firstAppointmentSlotMinute(from);
-            minute + service.durationMinutes <= to;
-            minute += APPOINTMENT_SLOT_MINUTES
-          ) {
-            const startTime = this.clock(minute);
-            let startsAt: Date;
-            try {
-              startsAt = localDateTimeToInstant(
-                query.date,
-                startTime,
-                timeZone,
-              );
-            } catch {
-              continue;
-            }
-            const endsAt = new Date(
-              startsAt.getTime() + service.durationMinutes * 60_000,
-            );
-            const localEnd = instantToLocalDateTime(endsAt, timeZone);
-            if (
-              localEnd.date !== query.date ||
-              this.minutes(localEnd.time) > to
-            )
-              continue;
-            if (
-              exceptions.some(
-                (item) => item.startsAt < endsAt && item.endsAt > startsAt,
-              )
-            )
-              continue;
-            if (
-              busy.some(
-                (item) => item.startsAt < endsAt && item.endsAt > startsAt,
-              )
-            )
-              continue;
-            if (
-              clientBusy.some(
-                (item) => item.startsAt < endsAt && item.endsAt > startsAt,
-              )
-            )
-              continue;
-            results.push({
-              professionalId: professional.id,
-              professionalName: professional.displayName,
-              startsAt: startsAt.toISOString(),
-              endsAt: endsAt.toISOString(),
-              startTime,
-              endTime: localEnd.time,
-            });
-          }
-        }
+      for (const slot of availableScheduleSlots({
+        date: query.date,
+        timeZone,
+        workingPeriods,
+        businessPeriods,
+        blocked: [...exceptions, ...busy, ...clientBusy],
+        duration: service.durationMinutes,
+        step: APPOINTMENT_SLOT_MINUTES,
+      })) {
+        results.push({
+          ...slot,
+          professionalId: professional.id,
+          professionalName: professional.displayName,
+        });
       }
     }
     return results.sort(
@@ -913,14 +864,6 @@ export class BarberSchedulingService {
         a.startsAt.localeCompare(b.startsAt) ||
         a.professionalName.localeCompare(b.professionalName),
     );
-  }
-
-  private minutes(time: string) {
-    const [hour, minute] = time.slice(0, 5).split(':').map(Number);
-    return hour * 60 + minute;
-  }
-  private clock(minutes: number) {
-    return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
   }
 
   async buildAppointment(

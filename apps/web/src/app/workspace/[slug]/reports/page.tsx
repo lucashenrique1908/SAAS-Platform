@@ -52,10 +52,19 @@ type Operations = {
   days: { day: string; demand: number; completed: number }[];
   hours: { hour: number; demand: number }[];
 };
+const developerMetrics = {
+  projectsCreated: "Projetos criados",
+  tasksCompleted: "Tarefas concluídas",
+  activeIterations: "Sprints no período",
+  applicationsReceived: "Candidaturas recebidas",
+} as const;
+type DeveloperOperations = Record<keyof typeof developerMetrics, number>;
+
 type Window = {
   window: { start: string; end: string };
   financial: Totals[];
   operations: Operations | null;
+  operationalReports: { developer?: DeveloperOperations };
 };
 type Report = { current: Window; previous: Window; timezone: string };
 const input = "w-full rounded-md border border-input bg-background px-3 py-2";
@@ -235,9 +244,34 @@ function ReportView({
               previous={report.previous.operations}
             />
           ) : (
-            <p>
-              Dados operacionais indisponíveis para os módulos selecionados.
-            </p>
+            !report.current.operationalReports?.developer && (
+              <p>
+                Dados operacionais indisponíveis para os módulos selecionados.
+              </p>
+            )
+          )}
+          {report.current.operationalReports?.developer && (
+            <section className="space-y-3 rounded-lg border bg-background p-4">
+              <h2 className="font-semibold">Operações Developer</h2>
+              <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {(
+                  Object.keys(developerMetrics) as (keyof DeveloperOperations)[]
+                ).map((metric) => (
+                  <div key={metric}>
+                    <dt className="text-sm">{developerMetrics[metric]}</dt>
+                    <dd className="text-xl font-semibold">
+                      {report.current.operationalReports.developer?.[metric]}
+                    </dd>
+                    <dd className="text-sm text-muted-foreground">
+                      Período anterior{" "}
+                      {report.previous.operationalReports?.developer?.[
+                        metric
+                      ] ?? 0}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
           )}
         </>
       )}

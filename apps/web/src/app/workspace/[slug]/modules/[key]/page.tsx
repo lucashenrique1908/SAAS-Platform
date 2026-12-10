@@ -19,7 +19,7 @@ export default function ModuleLandingPage({
   const workspace = useWorkspace();
   const { key } = use(params);
   const active = workspace.modules.some(
-    (module) => module.key === key && module.enabled,
+    (module) => module.key === key && module.enabled && module.operational,
   );
   const allowed =
     workspace.role !== "member" ||

@@ -37,10 +37,7 @@ import { DeveloperRoadmapsService } from './developer-roadmaps.service.js';
 import { DeveloperJobsService } from './developer-jobs.service.js';
 import { DeveloperIntegrationsService } from './developer-integrations.service.js';
 import { DeveloperAiService } from './developer-ai.service.js';
-import {
-  DEVELOPER_FILE_STORAGE,
-  LocalDeveloperFileStorage,
-} from './developer-file-storage.js';
+import { DocumentsModule } from '../documents/documents.module.js';
 import {
   DeveloperIntegrationsController,
   DeveloperOAuthCallbackController,
@@ -48,6 +45,7 @@ import {
 
 @Module({
   imports: [
+    DocumentsModule,
     AuthModule,
     FinanceModule,
     TypeOrmModule.forFeature([
@@ -83,10 +81,6 @@ import {
     DeveloperResumesService,
     DeveloperApplicationsService,
     DeveloperFilesService,
-    {
-      provide: DEVELOPER_FILE_STORAGE,
-      useClass: LocalDeveloperFileStorage,
-    },
     DeveloperIntegrationsService,
     DeveloperAiService,
     DeveloperRoadmapsService,

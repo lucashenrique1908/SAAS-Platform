@@ -4,7 +4,10 @@ import {
   Logger,
   UseFilters,
   type ArgumentsHost,
+  type DynamicModule,
   type ExceptionFilter,
+  type ModuleMetadata,
+  type Type,
   Controller,
   Get,
   Header,
@@ -22,7 +25,6 @@ import type { Response } from 'express';
 import { RequireOrganizationRoles } from '../auth/decorators/authorization.decorator.js';
 import { Public } from '../auth/decorators/public.decorator.js';
 import { OrganizationAccessGuard } from '../auth/guards/organization-access.guard.js';
-import { BarberModule } from '../barber/barber.module.js';
 import { Organization } from '../organizations/organization.entity.js';
 import { OrganizationMembership } from '../organizations/organization-membership.entity.js';
 import {
@@ -37,10 +39,8 @@ import {
   PublicBookingSlotDto,
   PublicBookingTokenDto,
 } from './public-booking.dto.js';
-import {
-  BarberBookingSource,
-  PublicBookingService,
-} from './public-booking.service.js';
+import { BOOKING_SOURCES, type BookingSource } from './booking-source.js';
+import { PublicBookingService } from './public-booking.service.js';
 
 import {
   PublicBookingIdentityService,
@@ -210,14 +210,10 @@ class PublicBookingController {
 }
 
 @Module({
-  imports: [
-    BarberModule,
-    TypeOrmModule.forFeature([Organization, OrganizationMembership]),
-  ],
+  imports: [TypeOrmModule.forFeature([Organization, OrganizationMembership])],
   controllers: [BookingSettingsController, PublicBookingController],
   providers: [
     OrganizationAccessGuard,
-    BarberBookingSource,
     PublicBookingService,
     PublicBookingIdentityService,
     SimulatedPublicBookingVerificationProvider,
@@ -227,4 +223,22 @@ class PublicBookingController {
     },
   ],
 })
-export class PublicBookingModule {}
+export class PublicBookingModule {
+  static register(
+    sources: Type<BookingSource>[],
+    imports: ModuleMetadata['imports'] = [],
+  ): DynamicModule {
+    return {
+      module: PublicBookingModule,
+      imports,
+      providers: [
+        ...sources,
+        {
+          provide: BOOKING_SOURCES,
+          inject: sources,
+          useFactory: (...adapters: BookingSource[]) => adapters,
+        },
+      ],
+    };
+  }
+}

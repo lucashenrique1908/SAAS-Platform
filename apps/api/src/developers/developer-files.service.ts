@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { isPdf } from '../documents/document-format.js';
 import { Organization } from '../organizations/organization.entity.js';
 import { OrganizationMembership } from '../organizations/organization-membership.entity.js';
 import { DeveloperCertification } from './developer-certification.entity.js';
@@ -18,10 +19,7 @@ import {
 } from './developer-file.entity.js';
 import { DeveloperProfile } from './developer-profile.entity.js';
 import { DeveloperProject } from './developer-project.entity.js';
-import {
-  DEVELOPER_FILE_STORAGE,
-  type DeveloperFileStorage,
-} from './developer-file-storage.js';
+import { FILE_STORAGE, type FileStorage } from '../documents/file-storage.js';
 
 export type BufferedDeveloperUpload = {
   buffer: Buffer;
@@ -34,8 +32,8 @@ type DetectedType = { mimeType: string; extension: string };
 @Injectable()
 export class DeveloperFilesService {
   constructor(
-    @Inject(DEVELOPER_FILE_STORAGE)
-    private readonly storage: DeveloperFileStorage,
+    @Inject(FILE_STORAGE)
+    private readonly storage: FileStorage,
     @InjectRepository(DeveloperFile)
     private readonly files: Repository<DeveloperFile>,
     @InjectRepository(DeveloperProfile)
@@ -282,7 +280,7 @@ export class DeveloperFilesService {
       buffer.toString('ascii', 8, 12) === 'WEBP'
     )
       return { mimeType: 'image/webp', extension: '.webp' };
-    if (buffer.length >= 5 && buffer.toString('ascii', 0, 5) === '%PDF-')
+    if (isPdf(buffer))
       return { mimeType: 'application/pdf', extension: '.pdf' };
     throw new BadRequestException('Unsupported file type.');
   }

@@ -1,25 +1,20 @@
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { BadRequestException, Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { BadRequestException } from '@nestjs/common';
 
-export const DEVELOPER_FILE_STORAGE = Symbol('DEVELOPER_FILE_STORAGE');
+export const FILE_STORAGE = Symbol('FILE_STORAGE');
 
-export interface DeveloperFileStorage {
+export interface FileStorage {
   put(storageKey: string, content: Buffer): Promise<void>;
   get(storageKey: string): Promise<Buffer>;
   remove(storageKey: string): Promise<void>;
 }
 
-@Injectable()
-export class LocalDeveloperFileStorage implements DeveloperFileStorage {
+export class LocalFileStorage implements FileStorage {
   private readonly root: string;
 
-  constructor(config: ConfigService) {
-    const configured = config.get<string>('DEVELOPER_UPLOAD_DIR');
-    this.root = resolve(
-      configured ?? resolve(process.cwd(), 'var/developer-uploads'),
-    );
+  constructor(directory: string) {
+    this.root = resolve(directory);
   }
 
   async put(storageKey: string, content: Buffer): Promise<void> {

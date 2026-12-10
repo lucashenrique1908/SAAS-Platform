@@ -1,3 +1,5 @@
+import { ShareWorkspaceContacts1765700000000 } from '../src/database/migrations/1765700000000-ShareWorkspaceContacts.js';
+import { ExposePublicBookingAppointmentStates1765680000000 } from '../src/database/migrations/1765680000000-ExposePublicBookingAppointmentStates.js';
 import { CreateDeveloperOperations1765550000000 } from '../src/database/migrations/1765550000000-CreateDeveloperOperations.js';
 import { CreateDeveloperCommercialDocuments1765630000000 } from '../src/database/migrations/1765630000000-CreateDeveloperCommercialDocuments.js';
 import { ExtendDeveloperTaskCollaboration1765640000000 } from '../src/database/migrations/1765640000000-ExtendDeveloperTaskCollaboration.js';
@@ -252,6 +254,7 @@ describe('Authentication and authorization (e2e)', () => {
   it('rolls back and reapplies the empty Developer operations and application progress migrations', async () => {
     const runner = dataSource.createQueryRunner();
     const operations = new CreateDeveloperOperations1765550000000();
+    const contacts = new ShareWorkspaceContacts1765700000000();
     const progress = new TrackDeveloperApplicationProgress1765560000000();
     const portal = new ExtendDeveloperClientPortal1765580000000();
     const settlements = new CreateFinanceSettlements1765570000000();
@@ -259,6 +262,7 @@ describe('Authentication and authorization (e2e)', () => {
     const collaboration = new ExtendDeveloperTaskCollaboration1765640000000();
     await runner.startTransaction();
     try {
+      await contacts.down(runner);
       await collaboration.down(runner);
       await commercial.down(runner);
       await portal.down(runner);
@@ -275,6 +279,7 @@ describe('Authentication and authorization (e2e)', () => {
       await portal.up(runner);
       await commercial.up(runner);
       await collaboration.up(runner);
+      await contacts.up(runner);
       expect(await runner.hasTable('developer_work_portals')).toBe(true);
       expect(
         await runner.hasColumn('developer_applications', 'interview_on'),
@@ -298,6 +303,66 @@ describe('Authentication and authorization (e2e)', () => {
     const client = await withCsrf(owner.post(base + '/clients'))
       .send({ name: 'Customer', notes: 'Internal only', archived: false })
       .expect(201);
+    await withCsrf(owner.patch(root + '/modules'))
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    const barberClient = await withCsrf(owner.post(root + '/barber/clients'))
+      .send({ fullName: 'Customer', phone: '+351 910 000 055' })
+      .expect(201);
+    const contacts = root + '/contacts';
+    const identity =
+      contacts + '/barber/' + String(barberClient.body.id) + '/identity';
+    const contactLink = { module: 'developer', id: String(client.body.id) };
+    const separate = await owner.get(contacts + '?search=Customer').expect(200);
+    expect(separate.body).toHaveLength(2);
+    expect(separate.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ module: 'developer', identityId: null }),
+        expect.objectContaining({ module: 'barber', identityId: null }),
+      ]),
+    );
+    expect(JSON.stringify(separate.body)).not.toContain('Internal only');
+    await outsider.get(contacts).expect(404);
+    await withCsrf(outsider.put(identity)).send(contactLink).expect(404);
+    const linked = await withCsrf(owner.put(identity))
+      .send(contactLink)
+      .expect(200);
+    const together = await owner.get(contacts).expect(200);
+    expect(together.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          module: 'developer',
+          identityId: linked.body.identityId,
+        }),
+        expect.objectContaining({
+          module: 'barber',
+          identityId: linked.body.identityId,
+        }),
+      ]),
+    );
+    const config = root + '/capabilities/contacts';
+    const appearance = { position: 0, hidden: false, section: 'shared' };
+    await withCsrf(owner.patch(config))
+      .send({ ...appearance, mode: 'read_only' })
+      .expect(200);
+    await owner.get(contacts).expect(200);
+    await withCsrf(owner.delete(identity)).expect(403);
+    await withCsrf(owner.patch(config))
+      .send({ ...appearance, mode: 'delete' })
+      .expect(400);
+    await withCsrf(owner.patch(config))
+      .send({
+        ...appearance,
+        mode: 'delete',
+        confirmation: 'REMOVE_CONTACT_LINKS',
+      })
+      .expect(200);
+    await owner.get(contacts).expect(403);
+    await withCsrf(owner.patch(config))
+      .send({ ...appearance, mode: 'active' })
+      .expect(200);
+    const restored = await owner.get(contacts).expect(200);
+    expect(restored.body).toEqual(separate.body);
     const input = {
       name: 'Website',
       description: 'Private scope',
@@ -382,6 +447,26 @@ describe('Authentication and authorization (e2e)', () => {
     )
       .send({ body: 'Review this task', mentions: [collaboratorId] })
       .expect(201);
+    const inbox = root + '/notifications';
+    const mention = await outsider.get(inbox).expect(200);
+    expect(mention.body.items).toEqual([
+      expect.objectContaining({ kind: 'task-mention', readAt: null }),
+    ]);
+    expect(JSON.stringify(mention.body)).not.toContain('Review this task');
+    const mentionId = String(mention.body.items[0].id);
+    await withCsrf(owner.put(inbox + '/' + mentionId + '/read')).expect(404);
+    await withCsrf(outsider.put(inbox + '/' + mentionId + '/read')).expect(200);
+    await withCsrf(outsider.put(inbox + '/preferences'))
+      .send({ mentionsEnabled: false })
+      .expect(200);
+    await withCsrf(
+      owner.post(base + project + '/tasks/' + parentId + '/comments'),
+    )
+      .send({ body: 'Follow up', mentions: [collaboratorId] })
+      .expect(201);
+    const muted = await outsider.get(inbox).expect(200);
+    expect(muted.body.items).toHaveLength(1);
+    expect(muted.body.items[0].readAt).toBeTruthy();
     await withCsrf(outsider.post(base + project + '/tasks'))
       .send(task)
       .expect(403);
@@ -400,6 +485,13 @@ describe('Authentication and authorization (e2e)', () => {
     await withCsrf(owner.post(base + project + '/tasks'))
       .send({ ...child, status: 'done' })
       .expect(201);
+    const projectReport = await owner
+      .get(root + '/reports?period=month&module=developer')
+      .expect(200);
+    expect(projectReport.body.current.operations).toBeNull();
+    expect(projectReport.body.current.operationalReports.developer).toEqual(
+      expect.objectContaining({ projectsCreated: 1, tasksCompleted: 2 }),
+    );
     const quote = await withCsrf(owner.post(base + project + '/commercial'))
       .send({
         kind: 'quote',
@@ -518,6 +610,32 @@ describe('Authentication and authorization (e2e)', () => {
       ]),
     );
     expect(activity.body.shared).toHaveLength(2);
+    const financeCapability = root + '/capabilities/finance';
+    await withCsrf(owner.patch(financeCapability))
+      .send({ ...appearance, mode: 'blocked' })
+      .expect(200);
+    await owner.get(root + '/finance').expect(403);
+    await owner.get(root + '/reports').expect(403);
+    await owner.get(base + project + '/finance').expect(403);
+    const hiddenFinance = await visitor.get(portal + '/activity').expect(200);
+    expect(hiddenFinance.body.shared).toEqual([]);
+    await withCsrf(owner.patch(financeCapability))
+      .send({ ...appearance, mode: 'active' })
+      .expect(200);
+    const projectsCapability = root + '/capabilities/projects';
+    await withCsrf(owner.patch(projectsCapability))
+      .send({ ...appearance, mode: 'read_only' })
+      .expect(200);
+    await owner.get(base + project).expect(200);
+    await withCsrf(owner.post(base + project + '/deliveries'))
+      .send({ title: 'Blocked delivery', published: true })
+      .expect(403);
+    await withCsrf(visitor.post(portal + '/messages'))
+      .send({ body: 'Blocked message' })
+      .expect(404);
+    await withCsrf(owner.patch(projectsCapability))
+      .send({ ...appearance, mode: 'active' })
+      .expect(200);
     await withCsrf(
       visitor.post(
         portal +
@@ -654,6 +772,68 @@ describe('Authentication and authorization (e2e)', () => {
     expect(thread.body).toEqual([
       expect.objectContaining({ body: 'Interview details' }),
     ]);
+    const secondVacancy = await withCsrf(employer.post(team + '/vacancies'))
+      .send({
+        title: 'Platform engineer',
+        description: 'Build distributed systems.',
+        skills: ['TypeScript'],
+        modality: 'remote',
+        contractKind: 'Permanent',
+        state: 'published',
+        recommendations: false,
+      })
+      .expect(201);
+    const second = await withCsrf(
+      applicant.post(
+        personal +
+          '/recruitment/openings/' +
+          String(secondVacancy.body.id) +
+          '/applications',
+      ),
+    )
+      .send({})
+      .expect(201);
+    const secondStage =
+      team + '/candidates/' + String(second.body.id) + '/stage';
+    await withCsrf(employer.put(secondStage))
+      .send({ stage: 'interview', interviewAt: '2026-12-10T12:15:00Z' })
+      .expect(409);
+    await withCsrf(employer.put(secondStage))
+      .send({ stage: 'interview', interviewAt: '2026-12-10T12:30:00Z' })
+      .expect(200);
+    const agendaPath = '/organizations/' + recruiter + '/schedule';
+    const calendar = agendaPath + '?from=2026-12-10&until=2026-12-11';
+    const meeting = {
+      date: '2026-12-10',
+      title: 'Planning session',
+      duration: 30,
+    };
+    await withCsrf(employer.post(agendaPath + '/meetings'))
+      .send({ ...meeting, time: '12:15' })
+      .expect(409);
+    const scheduled = await withCsrf(employer.post(agendaPath + '/meetings'))
+      .send({ ...meeting, time: '13:00' })
+      .expect(201);
+    const agenda = await employer.get(calendar).expect(200);
+    expect(agenda.body.events).toEqual([
+      expect.objectContaining({ source: 'developer-interview' }),
+      expect.objectContaining({ source: 'developer-interview' }),
+      expect.objectContaining({
+        source: 'workspace-meeting',
+        title: meeting.title,
+      }),
+    ]);
+    await applicant.get(calendar).expect(404);
+    await withCsrf(
+      employer.delete(agendaPath + '/meetings/' + String(scheduled.body.id)),
+    ).expect(200);
+    const updatedAgenda = await employer.get(calendar).expect(200);
+    expect(updatedAgenda.body.events).toContainEqual(
+      expect.objectContaining({
+        source: 'workspace-meeting',
+        status: 'CANCELLED',
+      }),
+    );
   });
 
   it('records private learning progress and respects disabled recommendations', async () => {
@@ -1203,6 +1383,36 @@ describe('Authentication and authorization (e2e)', () => {
       .get(`/organizations/${outsiderSlug}/finance` + period)
       .expect(200);
     expect(external.body.rows).toEqual([]);
+    const configPath =
+      '/organizations/' + ownerSlug + '/capabilities/reporting';
+    const preferences = { hidden: true, position: 9, section: 'shared' };
+    await withCsrf(outsider.patch(configPath))
+      .send({ ...preferences, mode: 'blocked' })
+      .expect(404);
+    await withCsrf(owner.patch(configPath))
+      .send({ ...preferences, mode: 'read_only' })
+      .expect(200);
+    await owner.get(reports + period).expect(200);
+    const workspace = await owner
+      .get('/organizations/' + ownerSlug)
+      .expect(200);
+    expect(workspace.body.capabilities).toContainEqual(
+      expect.objectContaining({
+        key: 'reporting',
+        mode: 'read_only',
+        hidden: true,
+        position: 9,
+      }),
+    );
+    await withCsrf(owner.patch(configPath))
+      .send({ ...preferences, mode: 'blocked' })
+      .expect(200);
+    await owner.get(reports + period).expect(403);
+    await owner.get(root + period).expect(200);
+    await withCsrf(owner.patch(configPath))
+      .send({ ...preferences, mode: 'active' })
+      .expect(200);
+    await owner.get(reports + period).expect(200);
   });
 
   it('publishes an isolated public booking flow with normalized quotas and token management', async () => {
@@ -1617,6 +1827,21 @@ describe('Authentication and authorization (e2e)', () => {
       [org],
     );
     expect(postLifecyclePayments.count).toBe(0);
+    const publicCapability =
+      '/organizations/' + slug + '/capabilities/public-booking';
+    const appearance = { hidden: false, position: 2, section: 'shared' };
+    await withCsrf(owner.patch(publicCapability))
+      .send({ ...appearance, mode: 'blocked' })
+      .expect(200);
+    await visitor.get(base).expect(404);
+    await withCsrf(owner.patch(publicCapability))
+      .send({ ...appearance, mode: 'read_only' })
+      .expect(200);
+    await visitor.get(base).expect(200);
+    await withCsrf(owner.put(settings)).send(policy).expect(404);
+    await withCsrf(owner.patch(publicCapability))
+      .send({ ...appearance, mode: 'active' })
+      .expect(200);
     await withCsrf(owner.put(settings))
       .send({ ...policy, enabled: false })
       .expect(200);
@@ -1638,6 +1863,9 @@ describe('Authentication and authorization (e2e)', () => {
       const socialMigration = new AddPublicBookingSocialLinks1765300000000();
       const professionalMigration =
         new AddPublicBookingProfessionalChoice1765400000000();
+      const stateProjection =
+        new ExposePublicBookingAppointmentStates1765680000000();
+      await stateProjection.down(runner);
       await professionalMigration.down(runner);
       await socialMigration.down(runner);
       await identityMigration.down(runner);
@@ -1653,6 +1881,8 @@ describe('Authentication and authorization (e2e)', () => {
         new CreateDeveloperCommercialDocuments1765630000000();
       const collaborationMigration =
         new ExtendDeveloperTaskCollaboration1765640000000();
+      const contactsMigration = new ShareWorkspaceContacts1765700000000();
+      await contactsMigration.down(runner);
       await collaborationMigration.down(runner);
       await commercialMigration.down(runner);
       await portalMigration.down(runner);
@@ -1670,6 +1900,7 @@ describe('Authentication and authorization (e2e)', () => {
       await portalMigration.up(runner);
       await commercialMigration.up(runner);
       await collaborationMigration.up(runner);
+      await contactsMigration.up(runner);
       expect(await runner.hasTable('finance_entries')).toBe(true);
       await bookingMigration.up(runner);
       await policiesMigration.up(runner);
@@ -1678,6 +1909,7 @@ describe('Authentication and authorization (e2e)', () => {
       await identityMigration.up(runner);
       await socialMigration.up(runner);
       await professionalMigration.up(runner);
+      await stateProjection.up(runner);
       expect(
         await runner.hasColumn('barber_appointments', 'booking_pending_until'),
       ).toBe(true);

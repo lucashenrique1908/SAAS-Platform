@@ -22,6 +22,10 @@ import { Public } from '../auth/decorators/public.decorator.js';
 import { FinanceSettlementDto } from '../finance/finance.dto.js';
 import { CommercialDocumentDto } from './dto/developer-commercial.dto.js';
 import { DeveloperCommercialService } from './developer-commercial.service.js';
+import {
+  WorkspaceCapability,
+  WorkspaceCapabilityGuard,
+} from '../organizations/workspace-capability.guard.js';
 import type { AuthenticatedRequest } from '../auth/auth.types.js';
 import {
   RequireModulePermissions,
@@ -45,10 +49,15 @@ import {
   WorkIterationDto,
   WorkCommentDto,
   WorkTeamDto,
-} from './dto/developer-operations.dto.js';
+} from '../projects/work-projects.dto.js';
 
 @Controller('organizations/:slug/developer/work')
-@UseGuards(OrganizationAccessGuard, DeveloperModuleAccessGuard)
+@UseGuards(
+  OrganizationAccessGuard,
+  DeveloperModuleAccessGuard,
+  WorkspaceCapabilityGuard,
+)
+@WorkspaceCapability('projects')
 export class DeveloperOperationsController {
   constructor(
     private readonly operations: DeveloperOperationsService,
@@ -226,6 +235,7 @@ export class DeveloperOperationsController {
   }
 
   @Get('overview')
+  @WorkspaceCapability(null)
   overview(@Req() req: AuthenticatedRequest) {
     return this.operations.overview(developerWorkScope(req));
   }

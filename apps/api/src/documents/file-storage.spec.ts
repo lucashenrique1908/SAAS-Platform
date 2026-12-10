@@ -3,14 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BadRequestException } from '@nestjs/common';
 import { describe, expect, it } from 'vitest';
-import { LocalDeveloperFileStorage } from './developer-file-storage.js';
+import { LocalFileStorage } from './file-storage.js';
 
-describe('local developer file storage', () => {
+describe('local private file storage', () => {
   it('writes, reads and removes private files with generated keys', async () => {
     const root = await mkdtemp(join(tmpdir(), 'saas-developer-files-'));
-    const storage = new LocalDeveloperFileStorage({
-      get: () => root,
-    } as never);
+    const storage = new LocalFileStorage(root);
     const content = Buffer.from('private file contents');
 
     try {
@@ -25,9 +23,7 @@ describe('local developer file storage', () => {
 
   it('rejects path traversal keys', async () => {
     const root = await mkdtemp(join(tmpdir(), 'saas-developer-files-'));
-    const storage = new LocalDeveloperFileStorage({
-      get: () => root,
-    } as never);
+    const storage = new LocalFileStorage(root);
 
     try {
       await expect(
