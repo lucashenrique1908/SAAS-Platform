@@ -25,7 +25,9 @@
     "migration:generate": "typeorm-ts-node-esm migration:generate -d src/database/data-source.ts",
     "migration:run": "typeorm-ts-node-esm migration:run -d src/database/data-source.ts",
     "migration:revert": "typeorm-ts-node-esm migration:revert -d src/database/data-source.ts",
-    "seed:barber-demo": "node --loader ts-node/esm src/database/seeds/barber-demo.ts"
+    "seed:barber-demo": "node --loader ts-node/esm src/database/seeds/barber-demo.ts",
+    "seed:demo": "node --loader ts-node/esm src/database/seeds/launch-demo.ts",
+    "simulate:commercial": "node --loader ts-node/esm src/local-demo/simulate-commercial.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",
@@ -44,6 +46,7 @@
     "reflect-metadata": "^0.2.2",
     "resend": "^6.37.0",
     "rxjs": "^7.8.1",
+    "stripe": "23.1.0",
     "typeorm": "^1.1.2"
   },
   "devDependencies": {

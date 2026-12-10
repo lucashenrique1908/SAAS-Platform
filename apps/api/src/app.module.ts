@@ -21,6 +21,8 @@ import { SchedulingModule } from './scheduling/scheduling.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { ContactsModule } from './contacts/contacts.module.js';
 import { FinanceModule } from './finance/finance.module.js';
+import { CommerceModule } from './commerce/commerce.module.js';
+import { ExternalProjectsModule } from './commerce/external-projects.module.js';
 import { ReportingModule } from './reporting/reporting.module.js';
 import { PublicBookingModule } from './public-booking/public-booking.module.js';
 import { DevelopersModule } from './developers/developers.module.js';
@@ -76,6 +78,8 @@ import {
     DevelopersModule,
     BarberModule,
     FinanceModule,
+    CommerceModule,
+    ExternalProjectsModule,
     ContactsModule,
     NotificationsModule,
     SchedulingModule,

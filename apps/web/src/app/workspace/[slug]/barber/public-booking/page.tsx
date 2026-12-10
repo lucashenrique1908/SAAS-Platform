@@ -1,5 +1,6 @@
 "use client";
 
+import { reportCommercialRestriction } from "@/lib/auth-api";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useWorkspace } from "@/components/workspace/workspace-shell";
@@ -118,6 +119,7 @@ function Settings({ slug }: { slug: string }) {
       });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
+        reportCommercialRestriction(body);
         throw new Error(
           Array.isArray(body?.message)
             ? body.message.join(" ")

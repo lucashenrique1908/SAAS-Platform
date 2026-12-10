@@ -1,5 +1,6 @@
 "use client";
 
+import { reportCommercialRestriction } from "@/lib/auth-api";
 import { type FormEvent, useEffect, useState } from "react";
 import { useWorkspace } from "@/components/workspace/workspace-shell";
 import { formatMoney } from "@/lib/value-format";
@@ -139,8 +140,10 @@ function ReportView({
           signal: abort.signal,
           cache: "no-store",
         });
-        if (!response.ok)
+        if (!response.ok) {
+          reportCommercialRestriction(await response.json().catch(() => null));
           throw new Error("Não foi possível carregar os relatórios.");
+        }
         const data = (await response.json()) as Report;
         if (!abort.signal.aborted) setReport(data);
       } catch {

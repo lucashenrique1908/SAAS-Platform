@@ -1,4 +1,5 @@
 "use client";
+import { reportCommercialRestriction } from "@/lib/auth-api";
 import { BarberNotifications } from "@/components/barber/barber-notifications";
 import { BarberPaymentMethods } from "@/components/barber/barber-payments";
 
@@ -57,6 +58,7 @@ export default function BarberWorkspacePage() {
       const result = (await response.json().catch(() => null)) as {
         message?: string;
       } | null;
+      if (!response.ok) reportCommercialRestriction(result);
       if (!response.ok)
         throw new Error(
           result?.message ?? "Não foi possível carregar os dados.",

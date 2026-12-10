@@ -69,6 +69,13 @@ export class Organization {
   @Column({ name: 'deactivated_at', type: 'timestamptz', nullable: true })
   deactivatedAt!: Date | null;
 
+  @Column({
+    name: 'administratively_suspended',
+    type: 'boolean',
+    default: false,
+  })
+  administrativelySuspended!: boolean;
+
   @OneToMany(
     () => OrganizationMembership,
     (membership) => membership.organization,

@@ -1,3 +1,4 @@
+import { assertWorkspaceBenefit } from '../commerce/entitlements.js';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { NOTIFICATION_TYPES } from './barber-notification-settings.dto.js';
@@ -133,6 +134,7 @@ export class BarberNotificationTemplatesService {
   }
 
   async saveBranding(org: string, content: NotificationBranding) {
+    await assertWorkspaceBenefit(this.data, org, 'advanced-customization');
     await this.data.query(
       `
       INSERT INTO barber_notification_branding (organization_id,content) VALUES ($1,$2)
@@ -153,6 +155,7 @@ export class BarberNotificationTemplatesService {
   }
 
   async save(org: string, type: string, input: NotificationTemplate) {
+    await assertWorkspaceBenefit(this.data, org, 'advanced-customization');
     this.checkType(type);
     if (
       /[\r\n]/.test(input.subject) ||

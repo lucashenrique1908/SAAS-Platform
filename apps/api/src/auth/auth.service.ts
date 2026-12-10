@@ -250,6 +250,46 @@ export class AuthService {
     return { message: 'Password reset. Please sign in again.' };
   }
 
+  async changePassword(
+    userId: string,
+    input: { currentPassword: string; password: string },
+  ) {
+    const user = await this.users
+      .createQueryBuilder('user')
+      .addSelect('user.passwordHash')
+      .where('user.id = :userId AND user.isActive', { userId })
+      .getOne();
+    if (
+      !user ||
+      !(await argon2.verify(user.passwordHash, input.currentPassword))
+    )
+      throw new UnauthorizedException('Current password is incorrect.');
+    if (input.password === input.currentPassword)
+      throw new BadRequestException('Choose a different password.');
+    const passwordHash = await argon2.hash(input.password, {
+      type: argon2.argon2id,
+    });
+    await this.dataSource.transaction(async (manager) => {
+      await manager.query(
+        `UPDATE auth_action_tokens SET consumed_at=now()
+         WHERE user_id=$1 AND purpose='password_reset' AND consumed_at IS NULL`,
+        [userId],
+      );
+      const { affected } = await manager
+        .getRepository(User)
+        .update(
+          { id: userId, passwordHash: user.passwordHash, isActive: true },
+          { passwordHash },
+        );
+      if (affected !== 1)
+        throw new UnauthorizedException('Reauthentication required.');
+      await manager
+        .getRepository(AuthSession)
+        .update({ userId, revokedAt: IsNull() }, { revokedAt: new Date() });
+    });
+    return { message: 'Password changed. Please sign in again.' };
+  }
+
   async getProfile(userId: string, activeOrganizationId?: string | null) {
     const user = await this.users.findOne({
       where: { id: userId },

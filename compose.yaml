@@ -36,5 +36,18 @@ services:
       timeout: 5s
       retries: 10
 
+  postgres-demo:
+    image: postgres:17-alpine
+    profiles: ["demo"]
+    environment:
+      POSTGRES_USER: saas_demo
+      POSTGRES_PASSWORD: ${SAAS_DEMO_DATABASE_PASSWORD:-}
+      POSTGRES_DB: saas_demo
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - postgres_demo_data:/var/lib/postgresql/data
+
 volumes:
   postgres_data:
+  postgres_demo_data:

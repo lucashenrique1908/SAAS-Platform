@@ -10,6 +10,7 @@ const allowedRoutes = new Set([
   "me",
   "forgot-password",
   "reset-password",
+  "change-password",
   "sessions",
   "logout-all",
 ]);

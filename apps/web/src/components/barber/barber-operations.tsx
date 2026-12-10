@@ -1,5 +1,6 @@
 "use client";
 
+import { reportCommercialRestriction } from "@/lib/auth-api";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatMoney, formatDuration } from "@/lib/value-format";
 import { AppointmentPayments, financialLabels } from "./barber-payments";
@@ -149,6 +150,7 @@ export function BarberOperations({
         conflicts?: unknown;
       } | null;
       if (!response.ok) {
+        reportCommercialRestriction(data);
         const conflicts = Array.isArray(data?.conflicts)
           ? (data.conflicts as Array<{
               clientName?: string;

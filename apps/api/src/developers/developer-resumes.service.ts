@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { accountPlan, assertPlanLimit } from '../commerce/entitlements.js';
 import { DevelopersService } from './developers.service.js';
 import type { DeveloperResumeDto } from './dto/developer-resume.dto.js';
 
@@ -34,6 +35,15 @@ export class DeveloperResumesService {
       await manager.query(
         'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
         [`developer-resumes:${userId}`],
+      );
+      const [usage] = await manager.query<{ count: number }[]>(
+        'SELECT count(*)::int AS count FROM developer_resumes WHERE user_id=$1',
+        [userId],
+      );
+      assertPlanLimit(
+        await accountPlan(manager, userId),
+        'resumes',
+        usage.count,
       );
       const [saved] = await manager.query<Resume[]>(
         `INSERT INTO developer_resumes (user_id, profile_id, slot, configuration)
