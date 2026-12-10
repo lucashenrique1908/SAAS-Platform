@@ -9,6 +9,7 @@ import {
 import { DataSource, type EntityManager } from 'typeorm';
 
 import { instantToLocalDateTime } from '../scheduling/schedule-time.js';
+import { assertWorkspaceBenefit } from '../commerce/entitlements.js';
 import { capabilityMode } from '../organizations/workspace-capabilities.js';
 import {
   BOOKING_SOURCES,
@@ -216,6 +217,12 @@ export class PublicBookingService {
     ];
     return this.data.transaction(async (manager) => {
       const context = await this.context(manager, slug, module, true);
+      if (input.enabled)
+        await assertWorkspaceBenefit(
+          manager,
+          context.organizationId,
+          'public-booking',
+        );
       const catalog = await this.source(module).catalog(
         manager,
         context.organizationId,
@@ -573,6 +580,11 @@ export class PublicBookingService {
     if (!name) throw new BadRequestException('Indique o seu nome.');
     return this.data.transaction(async (manager) => {
       const context = await this.published(manager, slug, module, true);
+      await assertWorkspaceBenefit(
+        manager,
+        context.organizationId,
+        'public-booking',
+      );
       const source = this.source(module);
       await source.lock(manager, context.organizationId);
       const phoneHash = hash(context.organizationId + ':' + phone);

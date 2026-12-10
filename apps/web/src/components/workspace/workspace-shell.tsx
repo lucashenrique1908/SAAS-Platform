@@ -1,5 +1,6 @@
 "use client";
 
+import { CommercialNotice } from "./commercial-notice";
 import Link from "next/link";
 import { createContext, useContext, useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
@@ -18,6 +19,10 @@ import {
   Users,
   X,
 } from "lucide-react";
+import {
+  commercialRestrictionEvent,
+  type CommercialRestriction,
+} from "@/lib/auth-api";
 import type { ProfileData } from "@/lib/auth-session";
 import type { WorkspaceData } from "@/lib/workspace-api";
 
@@ -53,6 +58,20 @@ export function WorkspaceShell({
   workspace: WorkspaceData;
   children: React.ReactNode;
 }) {
+  const [restriction, setRestriction] = useState<{
+    pathname: string;
+    detail: CommercialRestriction;
+  } | null>(null);
+  useEffect(() => {
+    function handle(event: Event) {
+      setRestriction({
+        pathname: window.location.pathname,
+        detail: (event as CustomEvent<CommercialRestriction>).detail,
+      });
+    }
+    window.addEventListener(commercialRestrictionEvent, handle);
+    return () => window.removeEventListener(commercialRestrictionEvent, handle);
+  }, []);
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   useEffect(() => {
@@ -114,6 +133,11 @@ export function WorkspaceShell({
                 label: "Funcionalidades",
                 icon: Settings,
               },
+              {
+                href: base + "/external-projects",
+                label: "Projetos externos",
+                icon: Boxes,
+              },
             ]
           : []),
       ],
@@ -137,6 +161,7 @@ export function WorkspaceShell({
                 (href.endsWith("/settings") && pathname.startsWith(`${href}/`));
               return (
                 <Link
+                  prefetch={false}
                   aria-current={active ? "page" : undefined}
                   className={`flex items-center gap-3 rounded-md px-3 py-2.5 text-sm ${active ? "bg-sidebar-accent font-medium" : "text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"}`}
                   href={href}
@@ -153,6 +178,7 @@ export function WorkspaceShell({
         ))}
       {!collapsed && (
         <Link
+          prefetch={false}
           className="flex items-center gap-3 rounded-md px-3 py-2.5 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
           href="/onboarding?create=1"
         >
@@ -192,6 +218,7 @@ export function WorkspaceShell({
           </Dialog.Portal>
         </Dialog.Root>
         <Link
+          prefetch={false}
           className="flex min-w-0 items-center gap-3"
           href={`/workspace/${organization.slug}`}
         >
@@ -237,8 +264,16 @@ export function WorkspaceShell({
             ))}
         </select>
         <div className="ml-auto flex items-center gap-2">
+          <Link
+            prefetch={false}
+            className="hidden text-sm sm:inline-flex"
+            href="/subscription"
+          >
+            Plano
+          </Link>
           {canManage && (
             <Link
+              prefetch={false}
               className="hidden rounded-md px-3 py-2 text-sm text-muted-foreground hover:bg-accent sm:inline-flex"
               href={`/workspace/${organization.slug}/settings`}
             >
@@ -246,6 +281,7 @@ export function WorkspaceShell({
             </Link>
           )}
           <Link
+            prefetch={false}
             aria-label="Account profile"
             className="flex size-9 items-center justify-center rounded-full border bg-muted text-sm font-semibold"
             href="/profile"
@@ -277,6 +313,12 @@ export function WorkspaceShell({
         </aside>
         <WorkspaceContext.Provider value={{ workspace, profile }}>
           <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
+            {restriction?.pathname === pathname && (
+              <CommercialNotice
+                detail={restriction.detail}
+                dismiss={() => setRestriction(null)}
+              />
+            )}
             {children}
           </main>
         </WorkspaceContext.Provider>

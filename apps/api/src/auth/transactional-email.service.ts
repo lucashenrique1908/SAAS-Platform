@@ -5,6 +5,10 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Resend } from 'resend';
+import { createHash } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { privateDemoDirectory } from '../local-demo/private-directory.js';
 
 @Injectable()
 export class TransactionalEmailService {
@@ -72,6 +76,39 @@ export class TransactionalEmailService {
     html: string,
     text: string,
   ): Promise<void> {
+    if (
+      process.env.NODE_ENV === 'development' &&
+      this.config.get<string>('POSTGRES_HOST') === '127.0.0.1' &&
+      this.config.get<number>('POSTGRES_PORT') === 5434 &&
+      this.config.get<string>('POSTGRES_DB') === 'saas_demo' &&
+      this.config.get<string>('POSTGRES_USER') === 'saas_demo'
+    ) {
+      if (!/^[\w.+-]+@(?:launch-demo\.)?example\.test$/i.test(to))
+        throw new ServiceUnavailableException(
+          'The local demo accepts fictitious email addresses only.',
+        );
+      try {
+        const directory = await privateDemoDirectory();
+        const key = createHash('sha256')
+          .update(to + '\n' + subject)
+          .digest('hex')
+          .slice(0, 20);
+        await writeFile(
+          join(directory, 'mail-' + key + '.json'),
+          JSON.stringify(
+            { to, subject, text, receivedAt: new Date().toISOString() },
+            null,
+            2,
+          ),
+          { mode: 0o600 },
+        );
+        return;
+      } catch {
+        throw new ServiceUnavailableException(
+          'The local demo mailbox is unavailable.',
+        );
+      }
+    }
     const apiKey = this.config.get<string>('RESEND_API_KEY');
     if (!apiKey) {
       throw new ServiceUnavailableException(

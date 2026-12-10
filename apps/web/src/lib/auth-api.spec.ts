@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { authRequest, getActionTokenFromHash } from "./auth-api";
+import {
+  authRequest,
+  commercialRestrictionEvent,
+  getActionTokenFromHash,
+  organizationRequest,
+} from "./auth-api";
 
 describe("authRequest", () => {
   afterEach(() => {
@@ -41,6 +46,55 @@ describe("authRequest", () => {
       message: "Invalid email or password.",
       status: 401,
     });
+  });
+});
+
+describe("workspace commercial restrictions", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("reports quota details and plan benefits without suggesting an upgrade for forbidden actions", async () => {
+    const browser = new EventTarget();
+    const listener = vi.fn();
+    browser.addEventListener(commercialRestrictionEvent, listener);
+    vi.stubGlobal("window", browser);
+    const quota = {
+      code: "PLAN_LIMIT_REACHED",
+      resource: "professionals",
+      usage: 2,
+      limit: 1,
+      message: "Plan limit reached for professionals.",
+      plan: "free",
+    };
+    const benefit = {
+      code: "PLAN_BENEFIT_REQUIRED",
+      feature: "reporting",
+      message: "The workspace plan does not include this feature.",
+      plan: "free",
+    };
+    const reply = (data: object, status: number) =>
+      new Response(JSON.stringify(data), { status });
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(reply(quota, 409))
+      .mockResolvedValueOnce(reply(benefit, 403))
+      .mockResolvedValueOnce(reply({ message: "Owner role required." }, 403));
+    await expect(
+      organizationRequest("test/barber/professionals"),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(organizationRequest("test/reports")).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(organizationRequest("test/members")).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(
+      listener.mock.calls.map(
+        ([event]) => (event as CustomEvent<unknown>).detail,
+      ),
+    ).toEqual([quota, benefit]);
   });
 });
 

@@ -16,6 +16,11 @@ import {
   Repository,
 } from 'typeorm';
 import { hashOpaqueToken } from '../auth/auth-token.utils.js';
+import {
+  accountPlan,
+  assertPlanLimit,
+  workspacePlan,
+} from '../commerce/entitlements.js';
 import { TransactionalEmailService } from '../auth/transactional-email.service.js';
 import { AuthSession } from '../sessions/auth-session.entity.js';
 import { User } from '../users/user.entity.js';
@@ -98,13 +103,25 @@ export class OrganizationsService {
   async create(userId: string, input: CreateOrganizationDto) {
     this.validateTaxId(input.country, input.taxId);
     return this.dataSource.transaction(async (manager) => {
-      const user = await manager
-        .getRepository(User)
-        .findOne({ where: { id: userId, isActive: true } });
+      const user = await manager.getRepository(User).findOne({
+        where: { id: userId, isActive: true },
+        lock: { mode: 'pessimistic_write' },
+      });
       if (!user?.emailVerifiedAt)
         throw new ForbiddenException(
           'Verify your email before creating a workspace.',
         );
+      const ownedWorkspaces = await manager
+        .getRepository(OrganizationMembership)
+        .countBy({
+          userId,
+          role: 'owner',
+        });
+      assertPlanLimit(
+        await accountPlan(manager, userId),
+        'workspaces',
+        ownedWorkspaces,
+      );
       const organization = manager.getRepository(Organization).create({
         ...this.normalizeOrganizationInput(input),
         name: input.name.trim(),
@@ -175,6 +192,7 @@ export class OrganizationsService {
       role: membership.role,
       permissions: membership.permissions,
       membersCount,
+      commercialPlan: await workspacePlan(this.dataSource, organization.id),
       capabilities: await this.capabilities.list(
         organization.id,
         organization.workspaceKind,
@@ -322,6 +340,10 @@ export class OrganizationsService {
       this.requireOwner(
         (await this.actorMembership(manager, organization.id, userId)).role,
       );
+      if (organization.administrativelySuspended)
+        throw new ForbiddenException(
+          'Organization administratively suspended.',
+        );
       organization.isActive = true;
       organization.deactivatedAt = null;
       await manager.getRepository(Organization).save(organization);
@@ -345,6 +367,10 @@ export class OrganizationsService {
       this.requireOwner(
         (await this.actorMembership(manager, organization.id, userId)).role,
       );
+      if (organization.administrativelySuspended)
+        throw new ForbiddenException(
+          'Organization administratively suspended.',
+        );
       if (confirmName !== organization.name)
         throw new BadRequestException(
           'Type the organization name to confirm permanent deletion.',
@@ -422,6 +448,16 @@ export class OrganizationsService {
       ) {
         throw new ConflictException('This user is already a member.');
       }
+      const members = await manager
+        .getRepository(OrganizationMembership)
+        .countBy({
+          organizationId: organization.id,
+        });
+      assertPlanLimit(
+        await workspacePlan(manager, organization.id),
+        'members',
+        members,
+      );
       const saved = await manager.getRepository(OrganizationMembership).save({
         organizationId: organization.id,
         userId: user.id,
@@ -839,6 +875,16 @@ export class OrganizationsService {
         throw new ConflictException('This user is already a member.');
       invite.acceptedAt = new Date();
       invite.acceptedByUserId = userId;
+      const members = await manager
+        .getRepository(OrganizationMembership)
+        .countBy({
+          organizationId: organization.id,
+        });
+      assertPlanLimit(
+        await workspacePlan(manager, organization.id),
+        'members',
+        members,
+      );
       await manager.getRepository(OrganizationInvitation).save(invite);
       const membership = await manager
         .getRepository(OrganizationMembership)

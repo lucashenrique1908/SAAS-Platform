@@ -19,7 +19,10 @@ import { AuthService } from './auth.service.js';
 import { EmailDto } from './dto/email.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
-import { ResetPasswordDto } from './dto/reset-password.dto.js';
+import {
+  ChangePasswordDto,
+  ResetPasswordDto,
+} from './dto/reset-password.dto.js';
 import { TokenDto } from './dto/token.dto.js';
 import { Public } from './decorators/public.decorator.js';
 import type { AuthenticatedRequest } from './auth.types.js';
@@ -119,6 +122,22 @@ export class AuthController {
   @Throttle(AUTH_THROTTLE)
   resetPassword(@Body() body: ResetPasswordDto) {
     return this.authService.resetPassword(body);
+  }
+
+  @Post('change-password')
+  @HttpCode(HttpStatus.OK)
+  @Throttle(AUTH_THROTTLE)
+  async changePassword(
+    @Req() request: AuthenticatedRequest,
+    @Body() input: ChangePasswordDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.authService.changePassword(
+      request.authUser!.id,
+      input,
+    );
+    response.clearCookie(SESSION_COOKIE_NAME, this.clearCookieOptions());
+    return result;
   }
 
   @Get('sessions')

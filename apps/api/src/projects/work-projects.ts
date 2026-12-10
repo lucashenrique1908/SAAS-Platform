@@ -1,4 +1,8 @@
 import {
+  assertWorkspaceBenefit,
+  assertWorkspaceQuota,
+} from '../commerce/entitlements.js';
+import {
   BadRequestException,
   ConflictException,
   NotFoundException,
@@ -19,6 +23,12 @@ export type WorkScope = {
   user: string;
   manager: boolean;
 };
+const activeProjectStatuses = new Set([
+  'planned',
+  'active',
+  'review',
+  'suspended',
+]);
 type Project = { id: string; status: string };
 const projectFields = `p.id, p.name, p.description, p.objective, p.status, p.progress,
   p.starts_on::text AS "startsOn", p.due_on::text AS "dueOn"`;
@@ -65,6 +75,12 @@ export class WorkProjects {
 
   async saveTeam(scope: WorkScope, input: WorkTeamDto, id?: string) {
     return this.data.transaction(async (manager) => {
+      if (!input.archived)
+        await assertWorkspaceBenefit(
+          manager,
+          scope.organization,
+          'advanced-teams',
+        );
       const users = await manager.query<{ id: string }[]>(
         `SELECT m.user_id AS id FROM organization_memberships m
         JOIN users u ON u.id=m.user_id AND u.is_active WHERE m.organization_id=$1 AND m.user_id=ANY($2::uuid[]) FOR KEY SHARE OF m`,
@@ -105,6 +121,11 @@ export class WorkProjects {
 
   async assignTeam(scope: WorkScope, project: string, id: string) {
     return this.data.transaction(async (manager) => {
+      await assertWorkspaceBenefit(
+        manager,
+        scope.organization,
+        'advanced-teams',
+      );
       await this.project(manager, scope, project, true);
       const [team] = await manager.query<unknown[]>(
         'SELECT id FROM developer_teams WHERE organization_id=$1 AND id=$2 AND NOT archived FOR SHARE',
@@ -136,22 +157,30 @@ export class WorkProjects {
       input.notes ?? null,
       input.archived,
     ];
-    const [saved] = id
-      ? await this.data.query<{ id: string }[]>(
-          `WITH saved AS (
-          UPDATE developer_clients SET name=$2, company=$3,email=$4,phone=$5,notes=$6,archived=$7
-          WHERE organization_id=$1 AND id=$8 RETURNING id
-        ) SELECT id FROM saved`,
-          [...values, id],
-        )
-      : await this.data.query<{ id: string }[]>(
-          `INSERT INTO developer_clients
-          (organization_id,name,company,email,phone,notes,archived)
-          VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-          values,
+    return this.data.transaction(async (manager) => {
+      if (!id)
+        await assertWorkspaceQuota(
+          manager,
+          scope.organization,
+          'freelanceClients',
         );
-    if (!saved) throw new NotFoundException('Client not found.');
-    return saved;
+      const [saved] = id
+        ? await manager.query<{ id: string }[]>(
+            `WITH saved AS (
+            UPDATE developer_clients SET name=$2, company=$3,email=$4,phone=$5,notes=$6,archived=$7
+            WHERE organization_id=$1 AND id=$8 RETURNING id
+          ) SELECT id FROM saved`,
+            [...values, id],
+          )
+        : await manager.query<{ id: string }[]>(
+            `INSERT INTO developer_clients
+            (organization_id,name,company,email,phone,notes,archived)
+            VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+            values,
+          );
+      if (!saved) throw new NotFoundException('Client not found.');
+      return saved;
+    });
   }
 
   projects(scope: WorkScope) {
@@ -208,9 +237,26 @@ export class WorkProjects {
       );
     }
     return this.data.transaction(async (manager) => {
+      const countsTowardQuota = activeProjectStatuses.has(input.status);
+      if (countsTowardQuota) {
+        await manager.query(
+          'SELECT id FROM organizations WHERE id=$1 FOR UPDATE',
+          [scope.organization],
+        );
+      }
       const prior = id
         ? await this.project(manager, scope, id, true, true)
         : null;
+      if (
+        countsTowardQuota &&
+        (!prior || !activeProjectStatuses.has(prior.status))
+      ) {
+        await assertWorkspaceQuota(
+          manager,
+          scope.organization,
+          'freelanceProjects',
+        );
+      }
       if (input.clientId) {
         const [client] = await manager.query<unknown[]>(
           'SELECT id FROM developer_clients WHERE organization_id=$1 AND id=$2 FOR KEY SHARE',

@@ -1,3 +1,4 @@
+import { assertWorkspaceQuota } from '../commerce/entitlements.js';
 import { BarberNotificationSettingsService } from './barber-notification-settings.service.js';
 import {
   BadRequestException,
@@ -160,7 +161,11 @@ export class BarberServiceLayer {
       if (!member)
         throw new NotFoundException('Organization member not found.');
     }
-    return this.professionals.save(item);
+    if (id) return this.professionals.save(item);
+    return this.dataSource.transaction(async (manager) => {
+      await assertWorkspaceQuota(manager, orgId, 'professionals');
+      return manager.getRepository(BarberProfessional).save(item);
+    });
   }
   async removeProfessional(
     orgId: string,
@@ -225,7 +230,11 @@ export class BarberServiceLayer {
       durationMinutes: data.durationMinutes ?? 1,
     });
     Object.assign(item, data);
-    return this.services.save(item);
+    if (id) return this.services.save(item);
+    return this.dataSource.transaction(async (manager) => {
+      await assertWorkspaceQuota(manager, orgId, 'services');
+      return manager.getRepository(BarberService).save(item);
+    });
   }
   async setProfessionalService(
     orgId: string,
@@ -338,7 +347,11 @@ export class BarberServiceLayer {
         'Client email is required for this organization.',
       );
     }
-    return this.clients.save(item);
+    if (id) return this.clients.save(item);
+    return this.dataSource.transaction(async (manager) => {
+      await assertWorkspaceQuota(manager, orgId, 'customers');
+      return manager.getRepository(BarberClient).save(item);
+    });
   }
   async assignManager(
     orgId: string,

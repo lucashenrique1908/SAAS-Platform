@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { ProfilePanel } from "@/components/auth/profile-panel";
+import { ChangePasswordForm } from "@/components/auth/change-password-form";
 import { getServerAuthData } from "@/lib/auth-session";
 
 export default function ProfilePage() {
@@ -25,9 +26,12 @@ async function ProfileContent() {
     redirect("/login");
   }
   return (
-    <ProfilePanel
-      initialSessions={authData.sessions}
-      profile={authData.profile}
-    />
+    <>
+      <ProfilePanel
+        initialSessions={authData.sessions}
+        profile={authData.profile}
+      />
+      <ChangePasswordForm />
+    </>
   );
 }

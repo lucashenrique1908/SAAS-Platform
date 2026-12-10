@@ -1,3 +1,4 @@
+import { assertMonthlyBookingQuota } from '../commerce/entitlements.js';
 import { BarberBookingExpiryService } from './barber-booking-expiry.service.js';
 import { BarberNotificationEventsService } from './barber-notification-events.service.js';
 import {
@@ -1064,6 +1065,11 @@ export class BarberSchedulingService {
     }
     return this.dataSource.transaction(async (manager) => {
       await this.lockOrganizationSchedule(manager, organizationId);
+      await assertMonthlyBookingQuota(
+        manager,
+        organizationId,
+        await this.timezone(organizationId, manager),
+      );
       const item = await this.buildAppointment(
         manager,
         organizationId,

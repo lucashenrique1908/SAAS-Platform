@@ -1,5 +1,6 @@
 "use client";
 
+import { reportCommercialRestriction } from "@/lib/auth-api";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 interface Professional {
@@ -126,6 +127,7 @@ export async function requestBarberNotification<T>(
     const result = (await response.json().catch(() => null)) as {
       message?: string | string[];
     } | null;
+    reportCommercialRestriction(result);
     throw new Error(
       Array.isArray(result?.message)
         ? result.message.join(" ")

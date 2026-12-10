@@ -1,8 +1,13 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { organizationRequest } from "@/lib/auth-api";
+import {
+  commercialRestrictionEvent,
+  organizationRequest,
+  type CommercialRestriction,
+} from "@/lib/auth-api";
+import { CommercialNotice } from "./commercial-notice";
 
 type OrganizationFields = {
   name: string;
@@ -54,6 +59,17 @@ export function OrganizationForm({
     },
   );
   const [error, setError] = useState("");
+  const [restriction, setRestriction] = useState<CommercialRestriction | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!onboarding) return;
+    function handle(event: Event) {
+      setRestriction((event as CustomEvent<CommercialRestriction>).detail);
+    }
+    window.addEventListener(commercialRestrictionEvent, handle);
+    return () => window.removeEventListener(commercialRestrictionEvent, handle);
+  }, [onboarding]);
   const [workspaceKind, setWorkspaceKind] = useState<"personal" | "business">(
     "business",
   );
@@ -82,6 +98,7 @@ export function OrganizationForm({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setRestriction(null);
     setError("");
     setBusy(true);
     try {
@@ -242,7 +259,16 @@ export function OrganizationForm({
           )}
         </section>
       )}
-      {error && (
+      {restriction && (
+        <CommercialNotice
+          detail={restriction}
+          dismiss={() => {
+            setRestriction(null);
+            setError("");
+          }}
+        />
+      )}
+      {error && !restriction && (
         <p className="text-sm text-destructive" role="alert">
           {error}
         </p>

@@ -1,3 +1,35 @@
+export type CommercialRestriction = {
+  code: "PLAN_LIMIT_REACHED" | "PLAN_BENEFIT_REQUIRED";
+  resource?: string;
+  feature?: string;
+  usage?: number;
+  limit?: number;
+  message?: string;
+  plan?: string;
+};
+
+export const commercialRestrictionEvent = "saas:commercial-restriction";
+
+export function reportCommercialRestriction(payload: unknown) {
+  if (
+    typeof window === "undefined" ||
+    !payload ||
+    typeof payload !== "object" ||
+    !("code" in payload)
+  )
+    return;
+  if (
+    payload.code !== "PLAN_LIMIT_REACHED" &&
+    payload.code !== "PLAN_BENEFIT_REQUIRED"
+  )
+    return;
+  window.dispatchEvent(
+    new CustomEvent<CommercialRestriction>(commercialRestrictionEvent, {
+      detail: payload as CommercialRestriction,
+    }),
+  );
+}
+
 export type AuthApiError = Error & { status?: number };
 
 export async function authRequest<T>(
@@ -24,6 +56,7 @@ export async function authRequest<T>(
 
   const payload: unknown = await response.json();
   if (!response.ok) {
+    reportCommercialRestriction(payload);
     const message =
       typeof payload === "object" &&
       payload !== null &&
@@ -56,6 +89,7 @@ export async function organizationRequest<T>(
   if (response.status === 204) return undefined as T;
   const payload: unknown = await response.json();
   if (!response.ok) {
+    reportCommercialRestriction(payload);
     const message =
       typeof payload === "object" &&
       payload !== null &&
@@ -85,6 +119,7 @@ export async function organizationUpload<T>(
   });
   const payload: unknown = await response.json();
   if (!response.ok) {
+    reportCommercialRestriction(payload);
     const message =
       typeof payload === "object" &&
       payload !== null &&

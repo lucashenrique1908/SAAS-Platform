@@ -1,3 +1,4 @@
+import { assertWorkspaceBenefit } from '../commerce/entitlements.js';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { FinanceService } from '../finance/finance.service.js';
@@ -36,6 +37,7 @@ export class ReportingService {
   ) {}
 
   async report(org: string, input: ReportingQuery) {
+    await assertWorkspaceBenefit(this.data, org, 'reporting');
     if (
       input.period === 'custom' &&
       (!input.from ||

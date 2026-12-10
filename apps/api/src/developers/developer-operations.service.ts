@@ -7,6 +7,7 @@ import {
 import { DataSource, type EntityManager } from 'typeorm';
 import { createHash, randomBytes } from 'node:crypto';
 import type { AuthenticatedRequest } from '../auth/auth.types.js';
+import { assertWorkspaceBenefit } from '../commerce/entitlements.js';
 import { isPdf } from '../documents/document-format.js';
 import {
   assertCapabilityAccess,
@@ -256,6 +257,11 @@ export class DeveloperOperationsService extends WorkProjects {
         await this.note(manager, scope, projectId, 'portal.revoked', {});
         return { token: null };
       }
+      await assertWorkspaceBenefit(
+        manager,
+        scope.organization,
+        'client-portal',
+      );
       const token = randomBytes(32).toString('base64url');
       await manager.query(
         `INSERT INTO developer_work_portals(organization_id,project_id,token_hash,expires_at)

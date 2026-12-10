@@ -1,3 +1,4 @@
+import { assertProfileQuota } from '../commerce/entitlements.js';
 import {
   BadRequestException,
   Injectable,
@@ -50,13 +51,7 @@ export class DeveloperRoadmapsService {
     const profile = await this.profile(organizationId, userId);
     if (typeof goal !== 'string' || !goal.trim() || goal.trim().length > 160)
       throw new BadRequestException('Goal must contain 1 to 160 characters.');
-    return this.roadmaps.save(
-      this.roadmaps.create({
-        profileId: profile.id,
-        goal: goal.trim(),
-        items: [],
-      }),
-    );
+    return this.saveNewRoadmap(userId, profile.id, goal.trim(), []);
   }
   async update(
     organizationId: string,
@@ -243,9 +238,20 @@ export class DeveloperRoadmapsService {
         completed: false,
       },
     ];
-    return this.roadmaps.save(
-      this.roadmaps.create({ profileId: profile.id, goal: goal.trim(), items }),
-    );
+    return this.saveNewRoadmap(userId, profile.id, goal.trim(), items);
+  }
+
+  private saveNewRoadmap(
+    userId: string,
+    profileId: string,
+    goal: string,
+    items: RoadmapItem[],
+  ) {
+    return this.roadmaps.manager.transaction(async (manager) => {
+      await assertProfileQuota(manager, userId, profileId, 'roadmaps');
+      const repository = manager.getRepository(DeveloperRoadmap);
+      return repository.save(repository.create({ profileId, goal, items }));
+    });
   }
   async remove(organizationId: string, userId: string, id: string) {
     const profile = await this.profile(organizationId, userId);

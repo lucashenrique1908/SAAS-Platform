@@ -1,3 +1,4 @@
+import { assertWorkspaceBenefit } from '../commerce/entitlements.js';
 import { BarberNotificationEventsService } from './barber-notification-events.service.js';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -43,6 +44,12 @@ export class BarberNotificationSettingsService {
 
   async update(organizationId: string, input: NotificationSettingsDto) {
     await this.data.transaction(async (manager) => {
+      if (input.enabled)
+        await assertWorkspaceBenefit(
+          manager,
+          organizationId,
+          'barber-notifications',
+        );
       await manager.query(
         'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
         [`barber-scheduling:${organizationId}`],

@@ -42,25 +42,54 @@ describe('developer roadmap ownership and validation', () => {
     findOne: vi.fn(),
     delete: vi.fn(),
   };
+  const query = vi.fn();
+  const transactionManager = { getRepository: () => rows, query };
   const service = new DeveloperRoadmapsService(
     ownProfile as never,
     {
       ...rows,
       manager: {
         transaction: async <T>(
-          work: (manager: { getRepository: () => typeof rows }) => Promise<T>,
-        ) => work({ getRepository: () => rows }),
+          work: (manager: typeof transactionManager) => Promise<T>,
+        ) => work(transactionManager),
       },
     } as never,
   );
 
   it('creates a manual roadmap scoped to the caller profile', async () => {
+    query
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ code: 'free', limits: { roadmaps: 1 } }])
+      .mockResolvedValueOnce([{ usage: 0 }]);
     await service.create('org-a', 'user-a', 'Learn TypeScript');
+    expect(query).toHaveBeenCalledWith(
+      'SELECT id FROM developer_profiles WHERE id=$1 FOR UPDATE',
+      ['profile-a'],
+    );
     expect(rows.create).toHaveBeenCalledWith({
       profileId: 'profile-a',
       goal: 'Learn TypeScript',
       items: [],
     });
+  });
+
+  it('refuses a second roadmap on Free before saving anything', async () => {
+    rows.save.mockClear();
+    query
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ code: 'free', limits: { roadmaps: 1 } }])
+      .mockResolvedValueOnce([{ usage: 1 }]);
+    await expect(
+      service.create('org-a', 'user-a', 'Another goal'),
+    ).rejects.toMatchObject({
+      response: {
+        code: 'PLAN_LIMIT_REACHED',
+        resource: 'roadmaps',
+        limit: 1,
+        usage: 1,
+      },
+    });
+    expect(rows.save).not.toHaveBeenCalled();
   });
 
   it('rejects updates to a roadmap outside the caller profile', async () => {

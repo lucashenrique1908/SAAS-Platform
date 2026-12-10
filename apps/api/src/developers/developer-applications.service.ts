@@ -1,3 +1,4 @@
+import { assertProfileQuota } from '../commerce/entitlements.js';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { DevelopersService } from './developers.service.js';
@@ -63,6 +64,8 @@ export class DeveloperApplicationsService {
   ) {
     const profile = await this.developers.getOwnProfile(organizationId, userId);
     return this.data.transaction(async (manager) => {
+      if (!id)
+        await assertProfileQuota(manager, userId, profile.id, 'applications');
       if (input.resumeId) {
         const [resume] = await manager.query<{ id: string }[]>(
           'SELECT id FROM developer_resumes WHERE id = $1 AND profile_id = $2 AND user_id = $3 FOR KEY SHARE',

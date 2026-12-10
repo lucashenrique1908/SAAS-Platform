@@ -1,3 +1,4 @@
+import { assertProfileQuota } from '../commerce/entitlements.js';
 import {
   BadRequestException,
   ConflictException,
@@ -558,37 +559,41 @@ export class DevelopersService {
   ) {
     this.validateDates(input.startDate, input.completionDate);
     const profile = await this.requireOwnProfile(organizationId, userId);
-    if (
-      input.repositoryUrl &&
-      (await this.projects.findOne({
-        where: { profileId: profile.id, repositoryUrl: input.repositoryUrl },
-        select: { id: true },
-      }))
-    ) {
-      throw new ConflictException(
-        'This repository is already in the portfolio.',
+    return this.projects.manager.transaction(async (manager) => {
+      await assertProfileQuota(manager, userId, profile.id, 'personalProjects');
+      const projects = manager.getRepository(this.projects.target);
+      if (
+        input.repositoryUrl &&
+        (await projects.findOne({
+          where: { profileId: profile.id, repositoryUrl: input.repositoryUrl },
+          select: { id: true },
+        }))
+      ) {
+        throw new ConflictException(
+          'This repository is already in the portfolio.',
+        );
+      }
+      return projects.save(
+        projects.create({
+          profileId: profile.id,
+          name: input.name.trim(),
+          description: input.description.trim(),
+          problemSolved: input.problemSolved ?? null,
+          coverFileId: null,
+          technologies: input.technologies ?? [],
+          liveUrl: input.liveUrl ?? null,
+          repositoryUrl: input.repositoryUrl ?? null,
+          startDate: input.startDate ?? null,
+          completionDate: input.completionDate ?? null,
+          status: input.status ?? 'in_progress',
+          memberRole: input.memberRole ?? null,
+          projectType: input.projectType ?? 'individual',
+          mainFeatures: input.mainFeatures ?? [],
+          isFeatured: input.isFeatured ?? false,
+          displayOrder: input.displayOrder ?? 0,
+        }),
       );
-    }
-    return this.projects.save(
-      this.projects.create({
-        profileId: profile.id,
-        name: input.name.trim(),
-        description: input.description.trim(),
-        problemSolved: input.problemSolved ?? null,
-        coverFileId: null,
-        technologies: input.technologies ?? [],
-        liveUrl: input.liveUrl ?? null,
-        repositoryUrl: input.repositoryUrl ?? null,
-        startDate: input.startDate ?? null,
-        completionDate: input.completionDate ?? null,
-        status: input.status ?? 'in_progress',
-        memberRole: input.memberRole ?? null,
-        projectType: input.projectType ?? 'individual',
-        mainFeatures: input.mainFeatures ?? [],
-        isFeatured: input.isFeatured ?? false,
-        displayOrder: input.displayOrder ?? 0,
-      }),
-    );
+    });
   }
 
   async updateProject(

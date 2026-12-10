@@ -1,3 +1,4 @@
+import { totpCode } from '../src/commerce/platform-mfa-crypto.js';
 import { ShareWorkspaceContacts1765700000000 } from '../src/database/migrations/1765700000000-ShareWorkspaceContacts.js';
 import { ExposePublicBookingAppointmentStates1765680000000 } from '../src/database/migrations/1765680000000-ExposePublicBookingAppointmentStates.js';
 import { CreateDeveloperOperations1765550000000 } from '../src/database/migrations/1765550000000-CreateDeveloperOperations.js';
@@ -74,26 +75,35 @@ async function verifyTestDatabase() {
     username: testDatabase.username,
   });
 
-  const probe = new DataSource({
-    ...testDatabase,
-    password: config.POSTGRES_PASSWORD,
-    connectTimeoutMS: 5_000,
-    extra: {
-      options: '-c default_transaction_read_only=on',
-      query_timeout: 5_000,
-    },
-  });
-  traceE2ESetup('read-only database connection');
-  await probe.initialize();
-  try {
-    await expect(
-      probe.query('SELECT current_database() AS db,current_user AS usr'),
-    ).resolves.toEqual([
-      { db: testDatabase.database, usr: testDatabase.username },
-    ]);
-    traceE2ESetup('read-only database identity confirmed');
-  } finally {
-    await probe.destroy();
+  for (const attempt of [1, 2]) {
+    const probe = new DataSource({
+      ...testDatabase,
+      password: config.POSTGRES_PASSWORD,
+      connectTimeoutMS: 5_000,
+      extra: {
+        options: '-c default_transaction_read_only=on',
+        query_timeout: 5_000,
+      },
+    });
+    traceE2ESetup('read-only database connection');
+    try {
+      await probe.initialize();
+      await expect(
+        probe.query('SELECT current_database() AS db,current_user AS usr'),
+      ).resolves.toEqual([
+        { db: testDatabase.database, usr: testDatabase.username },
+      ]);
+      traceE2ESetup('read-only database identity confirmed');
+      return;
+    } catch (error) {
+      const retryable =
+        error instanceof Error &&
+        /timeout|ECONNRESET|terminated unexpectedly/i.test(error.message);
+      if (!retryable || attempt === 2) throw error;
+      traceE2ESetup('transient connection failure, retrying read-only probe');
+    } finally {
+      if (probe.isInitialized) await probe.destroy();
+    }
   }
 }
 
@@ -234,7 +244,10 @@ describe('Authentication and authorization (e2e)', () => {
     });
   }
 
-  async function createVerifiedUser(email: string) {
+  async function createVerifiedUser(
+    email: string,
+    plan: 'free' | 'premium' = 'free',
+  ) {
     await register(email);
     const token = deliveredTokens.verification.at(-1);
     expect(token).toBeDefined();
@@ -245,11 +258,830 @@ describe('Authentication and authorization (e2e)', () => {
       password: validPassword,
     });
     expect(login.status).toBe(200);
+    if (plan === 'premium') {
+      await dataSource.query(
+        `INSERT INTO commercial_grants(user_id,plan_code,reason)
+          SELECT id,'premium','E2E fixture for paid capabilities' FROM users WHERE email=$1`,
+        [email],
+      );
+    }
     await withCsrf(agent.post('/organizations'))
       .send({ name: 'Example Workspace' })
       .expect(201);
     return agent;
   }
+
+  it('serializes competing Free barber professional creations', async () => {
+    const owner = await createVerifiedUser('commercial-barber@example.test');
+    const { body: account } = await owner.get('/auth/me').expect(200);
+    const slug = account.memberships[0].organizationSlug as string;
+    const base = `/organizations/${slug}`;
+    await withCsrf(owner.patch(base + '/modules'))
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    const attempts = await Promise.all(
+      ['One', 'Two'].map((displayName) =>
+        withCsrf(owner.post(base + '/barber/professionals')).send({
+          displayName,
+        }),
+      ),
+    );
+    const blocked = attempts.find(({ status }) => status === 409);
+    expect(attempts.map(({ status }) => status).sort((a, b) => a - b)).toEqual([
+      201, 409,
+    ]);
+    expect(blocked?.body).toMatchObject({
+      code: 'PLAN_LIMIT_REACHED',
+      resource: 'professionals',
+      usage: 1,
+      limit: 1,
+    });
+  });
+
+  it('applies administrative quota changes to new operations and retains existing data', async () => {
+    const owner = await createVerifiedUser('quota-change-owner@example.test');
+    const otherOwner = await createVerifiedUser(
+      'quota-change-other@example.test',
+    );
+    const admin = await createVerifiedUser('quota-change-admin@example.test');
+    const adminId = String((await admin.get('/auth/me').expect(200)).body.id);
+    await dataSource.query(
+      "UPDATE users SET platform_role='platform_admin' WHERE id=$1",
+      [adminId],
+    );
+    await dataSource.query(
+      'INSERT INTO platform_administrators(user_id) VALUES($1)',
+      [adminId],
+    );
+    const setup = async (agent: typeof owner) => {
+      const me = await agent.get('/auth/me').expect(200);
+      const root =
+        '/organizations/' + String(me.body.memberships[0].organizationSlug);
+      await withCsrf(agent.patch(root + '/modules'))
+        .send({ key: 'barber', enabled: true })
+        .expect(200);
+      return root + '/barber/professionals';
+    };
+    const first = await setup(owner);
+    const second = await setup(otherOwner);
+    const create = (agent: typeof owner, path: string, displayName: string) =>
+      withCsrf(agent.post(path)).send({ displayName });
+    const quota = '/super-admin/plans/free/limits/';
+    const approval = {
+      password: validPassword,
+      reason: 'E2E administrative quota',
+    };
+    const change = (value: number) =>
+      withCsrf(admin.patch(quota + 'professionals')).send({
+        ...approval,
+        value,
+      });
+    try {
+      await withCsrf(owner.patch(quota + 'professionals'))
+        .send({ ...approval, value: 3 })
+        .expect(403);
+      await create(owner, first, 'Original').expect(201);
+      await create(owner, first, 'Blocked').expect(409);
+      await change(2).expect(200);
+      await create(owner, first, 'Second').expect(201);
+      await change(1).expect(200);
+      const blocked = await create(
+        owner,
+        first,
+        'Blocked after downgrade',
+      ).expect(409);
+      expect(blocked.body).toMatchObject({
+        code: 'PLAN_LIMIT_REACHED',
+        usage: 2,
+        limit: 1,
+      });
+      expect((await owner.get(first).expect(200)).body).toHaveLength(2);
+      expect((await otherOwner.get(second).expect(200)).body).toHaveLength(0);
+      await create(otherOwner, second, 'Independent quota').expect(201);
+      await otherOwner.get(first).expect(404);
+      await withCsrf(admin.patch(quota + 'resumes'))
+        .send({ ...approval, value: 4 })
+        .expect(403);
+      await withCsrf(admin.patch(quota + 'projectCredentials'))
+        .send({ ...approval, value: 21 })
+        .expect(400);
+    } finally {
+      await change(1).expect(200);
+    }
+  });
+
+  it('enforces commercial workspace limits and requires global administration for grants', async () => {
+    const owner = await createVerifiedUser('commercial-owner@example.test');
+    const administrator = await createVerifiedUser(
+      'commercial-admin@example.test',
+    );
+    const ownerProfile = (await owner.get('/auth/me').expect(200)).body;
+    const adminProfile = (await administrator.get('/auth/me').expect(200)).body;
+    await owner.get('/super-admin').expect(403);
+    await owner.get('/super-admin/audit').expect(403);
+    await owner.get('/super-admin/companies').expect(403);
+    const catalog = await request(app.getHttpServer())
+      .get('/commerce/plans')
+      .expect(200);
+    expect(catalog.body).toContainEqual(
+      expect.objectContaining({
+        code: 'premium',
+        monthlyCents: 599,
+        annualCents: 5990,
+      }),
+    );
+    expect((await owner.get('/commerce/me').expect(200)).body.code).toBe(
+      'free',
+    );
+    await withCsrf(owner.post('/organizations'))
+      .send({ name: 'Blocked Free Workspace' })
+      .expect(409);
+
+    await dataSource.query(
+      "UPDATE users SET platform_role='platform_admin' WHERE id=$1",
+      [adminProfile.id],
+    );
+    await dataSource.query(
+      'INSERT INTO platform_administrators(user_id) VALUES ($1)',
+      [adminProfile.id],
+    );
+    await administrator.get('/super-admin').expect(200);
+    const grant =
+      '/super-admin/accounts/' + String(ownerProfile.id) + '/grants';
+    await withCsrf(administrator.post(grant))
+      .send({
+        plan: 'premium',
+        days: 7,
+        reason: 'E2E commercial grant',
+        password: 'wrong-password',
+      })
+      .expect(403);
+    const grantResponse = await withCsrf(administrator.post(grant))
+      .send({
+        plan: 'premium',
+        days: 7,
+        reason: 'E2E commercial grant',
+        password: validPassword,
+      })
+      .expect(201);
+    expect((await owner.get('/commerce/me').expect(200)).body.code).toBe(
+      'premium',
+    );
+    const audit = await administrator.get('/super-admin/audit').expect(200);
+    expect(audit.body).toContainEqual(
+      expect.objectContaining({
+        operation: 'plan.grant',
+        subject: ownerProfile.id,
+      }),
+    );
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        withCsrf(owner.post('/organizations')).send({
+          name: 'Commercial Workspace ' + i,
+        }),
+      ),
+    );
+    expect(responses.map(({ status }) => status).sort((a, b) => a - b)).toEqual(
+      [201, 201, 201, 201, 409],
+    );
+    await administrator
+      .get('/super-admin/companies?search=Commercial')
+      .expect(200);
+    const grantId = String(grantResponse.body.id);
+    await withCsrf(administrator.post(grant + '/' + grantId + '/revoke'))
+      .send({ password: validPassword, reason: 'E2E grant revocation' })
+      .expect(201);
+    expect((await owner.get('/commerce/me').expect(200)).body.code).toBe(
+      'free',
+    );
+    const state = '/super-admin/accounts/' + String(ownerProfile.id) + '/state';
+    await withCsrf(administrator.post(state))
+      .send({
+        active: false,
+        reason: 'E2E suspension',
+        password: validPassword,
+      })
+      .expect(201);
+    await owner.get('/auth/me').expect(401);
+    await withCsrf(administrator.post(state))
+      .send({
+        active: true,
+        reason: 'E2E reactivation',
+        password: validPassword,
+      })
+      .expect(201);
+  });
+
+  it('versions private prices and applies restricted grants and audited receipts', async () => {
+    const client = await createVerifiedUser('new-private-client@example.test');
+    const outsider = await createVerifiedUser(
+      'new-private-outsider@example.test',
+    );
+    const admin = await createVerifiedUser('new-private-admin@example.test');
+    const clientId = String((await client.get('/auth/me').expect(200)).body.id);
+    const outsiderId = String(
+      (await outsider.get('/auth/me').expect(200)).body.id,
+    );
+    const adminId = String((await admin.get('/auth/me').expect(200)).body.id);
+    await dataSource.query(
+      "UPDATE users SET platform_role='platform_admin' WHERE id=$1",
+      [adminId],
+    );
+    await dataSource.query(
+      'INSERT INTO platform_administrators(user_id) VALUES($1)',
+      [adminId],
+    );
+    const approval = {
+      password: validPassword,
+      reason: 'E2E commercial operation',
+    };
+    const code = 'sprint14-private-e2e';
+    const privatePlan = {
+      code,
+      label: 'Private test plan',
+      description: 'Reserved client',
+      enabled: true,
+      clientId,
+      benefits: ['reporting'],
+    };
+    await withCsrf(outsider.post('/super-admin/private-plans'))
+      .send({ ...privatePlan, ...approval })
+      .expect(403);
+    await withCsrf(admin.post('/super-admin/private-plans'))
+      .send({ ...privatePlan, ...approval })
+      .expect(201);
+    for (const amountCents of [500, 750]) {
+      await withCsrf(admin.patch('/super-admin/plans/' + code + '/prices'))
+        .send({ period: 'month', amountCents, ...approval })
+        .expect(200);
+    }
+    const prices = await admin
+      .get('/super-admin/plans/' + code + '/prices')
+      .expect(200);
+    expect(prices.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ amountCents: 500 }),
+        expect.objectContaining({ amountCents: 750 }),
+      ]),
+    );
+    expect(
+      (await client.get('/commerce/plans').expect(200)).body,
+    ).not.toContainEqual(expect.objectContaining({ code }));
+    await withCsrf(
+      admin.post('/super-admin/accounts/' + outsiderId + '/grants'),
+    )
+      .send({ plan: code, ...approval })
+      .expect(404);
+    const grant = await withCsrf(
+      admin.post('/super-admin/accounts/' + clientId + '/grants'),
+    )
+      .send({ plan: code, ...approval })
+      .expect(201);
+    const plan = await client.get('/commerce/me').expect(200);
+    expect(plan.body).toMatchObject({
+      code,
+      capabilities: { reporting: true },
+    });
+    const receipt = {
+      grantId: grant.body.id,
+      reference: 'private-e2e-001',
+      amountCents: 750,
+      ...approval,
+    };
+    await withCsrf(admin.post('/super-admin/billing/private-receipts'))
+      .send(receipt)
+      .expect(201);
+    await withCsrf(admin.post('/super-admin/billing/private-receipts'))
+      .send(receipt)
+      .expect(409);
+    const billing = await admin.get('/super-admin/billing').expect(200);
+    expect(billing.body).toMatchObject({
+      totals: { privateCents: '750', subscriptionCents: '0' },
+    });
+    expect(
+      (await client.get('/commerce/me/billing-history').expect(200)).body,
+    ).toMatchObject([{ paidCents: 750, currency: 'EUR' }]);
+    expect(
+      (await outsider.get('/commerce/me/billing-history').expect(200)).body,
+    ).toEqual([]);
+    const subscriptions = await admin
+      .get('/super-admin/subscriptions?source=private&state=active')
+      .expect(200);
+    expect(subscriptions.body).toMatchObject({
+      page: 1,
+      rows: [{ plan: code, source: 'private', status: 'active' }],
+    });
+    const historyPath = '/super-admin/subscriptions/' + clientId;
+    await outsider.get(historyPath).expect(403);
+    const history = await admin.get(historyPath).expect(200);
+    expect(history.body).toMatchObject({
+      account: {
+        id: clientId,
+        email: 'new-private-client@example.test',
+        planCode: code,
+        planLabel: 'Private test plan',
+      },
+      billing: [{ kind: 'receipt', paidCents: 750 }],
+      grants: [{ plan: code }],
+      audit: [{ operation: 'plan.grant' }],
+    });
+    const unrelated = await admin
+      .get('/super-admin/subscriptions/' + outsiderId)
+      .expect(200);
+    expect(unrelated.body).toMatchObject({ billing: [], grants: [] });
+    const accounts = await admin
+      .get('/super-admin/accounts?plan=' + code + '&state=granted')
+      .expect(200);
+    expect(accounts.body).toMatchObject([{ id: clientId, plan: code }]);
+    const detail = await admin
+      .get('/super-admin/accounts/' + clientId)
+      .expect(200);
+    expect(detail.body).toMatchObject({
+      memberships: [{ role: 'owner' }],
+      grants: [{ planCode: code }],
+    });
+
+    await withCsrf(admin.post('/super-admin/private-plans'))
+      .send({ ...privatePlan, enabled: false, ...approval })
+      .expect(201);
+    expect((await client.get('/commerce/me').expect(200)).body.code).toBe(
+      'free',
+    );
+    await dataSource.query(
+      'DELETE FROM commercial_price_versions WHERE plan_code=$1',
+      [code],
+    );
+    await dataSource.query('DELETE FROM commercial_grants WHERE plan_code=$1', [
+      code,
+    ]);
+    await dataSource.query('DELETE FROM commercial_plans WHERE code=$1', [
+      code,
+    ]);
+  });
+
+  it('administers company and integration lifecycle without granting owners global access', async () => {
+    const owner = await createVerifiedUser('matrix-company@example.test');
+    const admin = await createVerifiedUser('matrix-platform@example.test');
+    const adminId = String((await admin.get('/auth/me').expect(200)).body.id);
+    await dataSource.query(
+      "UPDATE users SET platform_role='platform_admin' WHERE id=$1",
+      [adminId],
+    );
+    await dataSource.query(
+      'INSERT INTO platform_administrators(user_id) VALUES($1)',
+      [adminId],
+    );
+    const profile = await owner.get('/auth/me').expect(200);
+    const slug = String(profile.body.memberships[0].organizationSlug);
+    const company = (
+      await admin.get('/super-admin/companies?search=Example').expect(200)
+    ).body.find((row: { slug: string }) => row.slug === slug) as { id: string };
+    const root = '/organizations/' + slug;
+    const projectId = String(
+      (
+        await withCsrf(owner.post(root + '/external-projects'))
+          .send({ name: 'Matrix project', kind: 'education' })
+          .expect(201)
+      ).body.id,
+    );
+    const approval = {
+      password: validPassword,
+      reason: 'Matrix requirement fixture',
+    };
+    const credentials =
+      root + '/external-projects/' + projectId + '/credentials';
+    const old = (
+      await withCsrf(owner.post(credentials))
+        .send({ scopes: ['events:read'], days: 1 })
+        .expect(201)
+    ).body as { id: string; secret: string };
+    const rotated = (
+      await withCsrf(owner.post(credentials))
+        .send({ replaces: old.id, scopes: ['events:read'], days: 1 })
+        .expect(201)
+    ).body as { id: string; secret: string };
+    const external = request(app.getHttpServer());
+    const events = '/api/v1/integrations/events';
+    await external
+      .get(events)
+      .set('Authorization', 'Bearer ' + old.secret)
+      .expect(401);
+    await external
+      .get(events)
+      .set('Authorization', 'Bearer ' + rotated.secret)
+      .expect(200);
+    const expired = (
+      await withCsrf(owner.post(credentials))
+        .send({ scopes: ['events:read'], days: 1 })
+        .expect(201)
+    ).body as { id: string; secret: string };
+    await dataSource.query(
+      "UPDATE external_project_credentials SET expires_at=statement_timestamp()-interval '1 minute' WHERE id=$1",
+      [expired.id],
+    );
+    await external
+      .get(events)
+      .set('Authorization', 'Bearer ' + expired.secret)
+      .expect(401);
+    const activity = await dataSource.query<{ type: string }[]>(
+      "SELECT type FROM organization_activity WHERE details->>'projectId'=$1",
+      [projectId],
+    );
+    expect(activity).toEqual(
+      expect.arrayContaining([
+        { type: 'integration.credential.issue' },
+        { type: 'integration.credential.rotate' },
+      ]),
+    );
+    const refusal = await external
+      .post(events)
+      .set('Authorization', 'Bearer ' + rotated.secret)
+      .send({ externalId: 'matrix-refusal', kind: 'student.enrolled' })
+      .expect(403);
+    const project = '/super-admin/external-projects/' + projectId;
+    await owner.get(project + '/errors').expect(403);
+    const errors = await admin
+      .get(project + '/errors?category=scope')
+      .expect(200);
+    expect(errors.body.rows).toMatchObject([
+      {
+        status: 403,
+        category: 'scope',
+        correlationId: refusal.body.correlationId,
+      },
+    ]);
+    expect(
+      JSON.stringify((await admin.get(project).expect(200)).body),
+    ).not.toContain(rotated.secret);
+    await withCsrf(admin.post(project + '/state'))
+      .send({ ...approval, active: false })
+      .expect(201);
+    await external
+      .get(events)
+      .set('Authorization', 'Bearer ' + rotated.secret)
+      .expect(401);
+    await withCsrf(admin.post(project + '/state'))
+      .send({ ...approval, active: true })
+      .expect(201);
+    await external
+      .get(events)
+      .set('Authorization', 'Bearer ' + rotated.secret)
+      .expect(200);
+    await withCsrf(
+      admin.post(project + '/credentials/' + rotated.id + '/revoke'),
+    )
+      .send(approval)
+      .expect(201);
+    await external
+      .get(events)
+      .set('Authorization', 'Bearer ' + rotated.secret)
+      .expect(401);
+    const companyPath = '/super-admin/companies/' + company.id;
+    await withCsrf(owner.post(companyPath + '/state'))
+      .send({ ...approval, active: false })
+      .expect(403);
+    await withCsrf(admin.post(companyPath + '/state'))
+      .send({ ...approval, active: false })
+      .expect(201);
+    await owner.get(root + '/external-projects').expect(404);
+    await owner.get('/auth/me').expect(200);
+    await withCsrf(owner.patch(root + '/reactivate')).expect(403);
+    const suspended = await admin.get(companyPath).expect(200);
+    expect(suspended.body).toMatchObject({
+      company: { active: false },
+      usage: { members: 1 },
+      history: [{ operation: 'company.state' }],
+    });
+    await withCsrf(admin.post(companyPath + '/state'))
+      .send({ ...approval, active: true })
+      .expect(201);
+    await owner.get(root + '/external-projects').expect(200);
+    const benefit = '/super-admin/plans/free/benefits/reporting';
+    await withCsrf(owner.patch(benefit))
+      .send({ ...approval, enabled: true })
+      .expect(403);
+    try {
+      await withCsrf(admin.patch(benefit))
+        .send({ ...approval, enabled: true })
+        .expect(200);
+      expect(
+        (await owner.get('/commerce/me').expect(200)).body.capabilities
+          .reporting,
+      ).toBe(true);
+      const catalog = await owner.get('/commerce/plans').expect(200);
+      expect(catalog.body).toContainEqual(
+        expect.objectContaining({
+          code: 'free',
+          capabilities: expect.objectContaining({ reporting: true }),
+        }),
+      );
+    } finally {
+      await withCsrf(admin.patch(benefit))
+        .send({ ...approval, enabled: false })
+        .expect(200);
+    }
+    const dashboard = await admin.get('/super-admin?weeks=4').expect(200);
+    expect(dashboard.body.growth).toHaveLength(4);
+    expect(dashboard.body.distribution).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ dimension: 'plan', label: 'free' }),
+      ]),
+    );
+  });
+
+  it('requires administrative MFA on new sessions and consumes recovery codes once', async () => {
+    const email = 'mfa-admin@example.test';
+    const admin = await createVerifiedUser(email);
+    const userId = String((await admin.get('/auth/me').expect(200)).body.id);
+    await dataSource.query(
+      "UPDATE users SET platform_role='platform_admin' WHERE id=$1",
+      [userId],
+    );
+    await dataSource.query(
+      'INSERT INTO platform_administrators(user_id) VALUES($1)',
+      [userId],
+    );
+    const oldKey = process.env.PLATFORM_MFA_KEY;
+    vi.stubEnv('PLATFORM_MFA_KEY', randomBytes(32).toString('hex'));
+    const signIn = async () => {
+      const session = request.agent(app.getHttpServer());
+      await withCsrf(session.post('/auth/login'))
+        .send({ email, password: validPassword })
+        .expect(200);
+      return session;
+    };
+    try {
+      const setup = await withCsrf(admin.post('/super-admin/mfa/begin'))
+        .send({ password: validPassword })
+        .expect(201);
+      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+      const bits = [...String(setup.body.setup)]
+        .map((char) => alphabet.indexOf(char).toString(2).padStart(5, '0'))
+        .join('');
+      const secret = Buffer.from(
+        bits.match(/.{8}/g)!.map((byte) => Number.parseInt(byte, 2)),
+      );
+      const code = totpCode(secret, Math.floor(Date.now() / 30_000));
+      const activation = await withCsrf(admin.post('/super-admin/mfa/activate'))
+        .send({ code })
+        .expect(201);
+      const [recovery] = (activation.body as { recoveryCodes: string[] })
+        .recoveryCodes;
+      await admin.get('/super-admin').expect(200);
+      const second = await signIn();
+      await second.get('/super-admin').expect(403);
+      await withCsrf(second.post('/super-admin/mfa/verify'))
+        .send({ code })
+        .expect(403);
+      await withCsrf(second.post('/super-admin/mfa/recover'))
+        .send({ password: validPassword, code: recovery })
+        .expect(201);
+      await second.get('/super-admin').expect(200);
+      await admin.get('/super-admin').expect(401);
+      const third = await signIn();
+      await withCsrf(third.post('/super-admin/mfa/recover'))
+        .send({ password: validPassword, code: recovery })
+        .expect(403);
+    } finally {
+      vi.stubEnv('PLATFORM_MFA_KEY', oldKey);
+    }
+  });
+
+  it('isolates external project events, deduplicates writes and revokes credentials', async () => {
+    const owner = await createVerifiedUser('external-owner@example.test');
+    const outsider = await createVerifiedUser('external-outsider@example.test');
+    const profile = await owner.get('/auth/me').expect(200);
+    const root =
+      '/organizations/' +
+      String(profile.body.memberships[0].organizationSlug) +
+      '/external-projects';
+    const first = await withCsrf(owner.post(root))
+      .send({ name: 'English studio', kind: 'education' })
+      .expect(201);
+    const second = await withCsrf(owner.post(root))
+      .send({ name: 'Another studio', kind: 'education' })
+      .expect(201);
+    await outsider.get(root).expect(404);
+    const firstPath = root + '/' + String(first.body.id) + '/credentials';
+    const firstKey = await withCsrf(owner.post(firstPath))
+      .send({ scopes: ['events:read', 'events:write'], days: 7 })
+      .expect(201);
+    const secondKey = await withCsrf(
+      owner.post(root + '/' + String(second.body.id) + '/credentials'),
+    )
+      .send({ scopes: ['events:read'], days: 7 })
+      .expect(201);
+    const events = '/api/v1/integrations/events';
+    const external = request(app.getHttpServer());
+    const event = {
+      externalId: 'payment-1',
+      kind: 'student.payment-recorded',
+      amountCents: 1500,
+    };
+    const firstToken = 'Bearer ' + String(firstKey.body.secret);
+    const secondToken = 'Bearer ' + String(secondKey.body.secret);
+    expect(
+      (
+        await external
+          .post(events)
+          .set('Authorization', firstToken)
+          .send(event)
+          .expect(201)
+      ).body.duplicate,
+    ).toBe(false);
+    expect(
+      (
+        await external
+          .post(events)
+          .set('Authorization', firstToken)
+          .send(event)
+          .expect(201)
+      ).body.duplicate,
+    ).toBe(true);
+    await external
+      .post(events)
+      .set('Authorization', firstToken)
+      .send({ ...event, amountCents: 1700 })
+      .expect(409);
+    expect(
+      (await external.get(events).set('Authorization', secondToken).expect(200))
+        .body,
+    ).toEqual([]);
+    await external
+      .post(events)
+      .set('Authorization', secondToken)
+      .send(event)
+      .expect(403);
+    await withCsrf(
+      owner.post(firstPath + '/' + String(firstKey.body.id) + '/revoke'),
+    ).expect(201);
+    await external.get(events).set('Authorization', firstToken).expect(401);
+  });
+
+  it('paginates integration events in descending order without omissions across projects', async () => {
+    const owner = await createVerifiedUser('external-pagination@example.test');
+    const profile = await owner.get('/auth/me').expect(200);
+    const root =
+      '/organizations/' +
+      String(profile.body.memberships[0].organizationSlug) +
+      '/external-projects';
+    const projectIds = [];
+    const tokens = [];
+    for (const name of ['Pagination source', 'Isolated source']) {
+      const project = await withCsrf(owner.post(root))
+        .send({ name, kind: 'education' })
+        .expect(201);
+      const id = String(project.body.id);
+      projectIds.push(id);
+      const key = await withCsrf(owner.post(root + '/' + id + '/credentials'))
+        .send({ scopes: ['events:read'], days: 7 })
+        .expect(201);
+      tokens.push('Bearer ' + String(key.body.secret));
+    }
+    const expected = await dataSource.query<
+      { id: string; externalId: string }[]
+    >(
+      `INSERT INTO external_project_events(project_id,external_id,kind,payload)
+        SELECT $1,'page-fixture-'||n,'student.enrolled','{}'::jsonb FROM generate_series(1,117) n
+        RETURNING id::text,external_id AS "externalId"`,
+      [projectIds[0]],
+    );
+    await dataSource.query(
+      `UPDATE external_project_events
+       SET created_at=TIMESTAMPTZ '2026-01-01 00:00:00.123000+00'
+         + (substring(external_id from '[0-9]+$')::int % 2) * interval '1 microsecond'
+       WHERE project_id=$1 AND external_id LIKE 'page-fixture-%'`,
+      [projectIds[0]],
+    );
+    expect(
+      await dataSource.query(
+        `SELECT count(DISTINCT created_at)::int AS count
+         FROM external_project_events WHERE project_id=$1`,
+        [projectIds[0]],
+      ),
+    ).toEqual([{ count: 2 }]);
+    await dataSource.query(
+      "INSERT INTO external_project_events(project_id,external_id,kind,payload) VALUES ($1,'other-project','student.enrolled','{}')",
+      [projectIds[1]],
+    );
+    const external = request(app.getHttpServer());
+    const endpoint = '/api/v1/integrations/events';
+    const page = async (token: string, before?: string) =>
+      (
+        await external
+          .get(endpoint)
+          .query(before ? { before } : {})
+          .set('Authorization', token)
+          .expect(200)
+      ).body as { id: string; externalId: string; createdAt: string }[];
+    const first = await page(tokens[0]);
+    const second = await page(tokens[0], first.at(-1)?.id);
+    const last = await page(tokens[0], second.at(-1)?.id);
+    expect([first.length, second.length, last.length]).toEqual([50, 50, 17]);
+    expect(
+      new Set([...first, ...second, ...last].map(({ createdAt }) => createdAt))
+        .size,
+    ).toBe(1);
+    expect(await page(tokens[0], last.at(-1)?.id)).toEqual([]);
+    const collected = [...first, ...second, ...last].map(
+      ({ id, externalId }) => ({ id, externalId }),
+    );
+    expect(new Set(collected.map(({ id }) => id)).size).toBe(117);
+    expect(collected).toEqual(
+      [...expected].sort((a, b) => (BigInt(a.id) > BigInt(b.id) ? -1 : 1)),
+    );
+    expect(await page(tokens[1])).toMatchObject([
+      { externalId: 'other-project' },
+    ]);
+    await external
+      .get(endpoint)
+      .query({ before: 'invalid' })
+      .set('Authorization', tokens[0])
+      .expect(400);
+  });
+
+  it('resolves subscription grace without deleting account data and rejects forged Stripe events', async () => {
+    const owner = await createVerifiedUser('billing-grace@example.test');
+    const profile = await owner.get('/auth/me').expect(200);
+    await dataSource.query(
+      `INSERT INTO commercial_stripe_accounts(user_id,customer_id,status,grace_since)
+       VALUES($1,'cus_fixture','past_due',statement_timestamp()-interval '6 days')`,
+      [profile.body.id],
+    );
+    expect((await owner.get('/commerce/me').expect(200)).body.code).toBe(
+      'premium',
+    );
+    await dataSource.query(
+      "UPDATE commercial_stripe_accounts SET grace_since=statement_timestamp()-interval '7 days 1 second' WHERE user_id=$1",
+      [profile.body.id],
+    );
+    expect((await owner.get('/commerce/me').expect(200)).body.code).toBe(
+      'free',
+    );
+    expect(
+      (await owner.get('/auth/me').expect(200)).body.memberships,
+    ).toHaveLength(1);
+    vi.stubEnv('STRIPE_TEST_SECRET_KEY', 'sk_test_fixture');
+    vi.stubEnv('STRIPE_TEST_WEBHOOK_SECRET', 'whsec_fixture');
+    vi.stubEnv('STRIPE_PREMIUM_MONTH_PRICE', 'price_month_fixture');
+    vi.stubEnv('STRIPE_PREMIUM_YEAR_PRICE', 'price_year_fixture');
+    try {
+      const { default: Stripe } = await import('stripe');
+      const stripe = new Stripe('sk_test_fixture');
+      const external = request(app.getHttpServer());
+      const body = JSON.stringify({
+        id: 'evt_fixture',
+        type: 'payment_method.attached',
+        livemode: false,
+      });
+      const signature = stripe.webhooks.generateTestHeaderString({
+        payload: body,
+        secret: 'whsec_fixture',
+      });
+      const path = '/commerce/billing/stripe-webhook';
+      await external
+        .post(path)
+        .set('Content-Type', 'application/json')
+        .set('stripe-signature', signature)
+        .send(body)
+        .expect(200);
+      await external
+        .post(path)
+        .set('Content-Type', 'application/json')
+        .set('stripe-signature', signature)
+        .send(body.replace('evt_fixture', 'evt_forged'))
+        .expect(400);
+    } finally {
+      for (const key of [
+        'STRIPE_TEST_SECRET_KEY',
+        'STRIPE_TEST_WEBHOOK_SECRET',
+        'STRIPE_PREMIUM_MONTH_PRICE',
+        'STRIPE_PREMIUM_YEAR_PRICE',
+      ])
+        vi.stubEnv(key, undefined);
+    }
+  });
+
+  it('changes an authenticated password and revokes the old session', async () => {
+    const email = 'launch-password@example.test';
+    const owner = await createVerifiedUser(email);
+    const password = 'updated password for launch test';
+    await withCsrf(owner.post('/auth/change-password'))
+      .send({ currentPassword: 'incorrect password', password })
+      .expect(401);
+    await withCsrf(owner.post('/auth/change-password'))
+      .send({ currentPassword: validPassword, password })
+      .expect(200);
+    await owner.get('/auth/me').expect(401);
+    const next = request.agent(app.getHttpServer());
+    await withCsrf(next.post('/auth/login'))
+      .send({ email, password: validPassword })
+      .expect(401);
+    await withCsrf(next.post('/auth/login'))
+      .send({ email, password })
+      .expect(200);
+    await next.get('/auth/me').expect(200);
+  });
 
   it('rolls back and reapplies the empty Developer operations and application progress migrations', async () => {
     const runner = dataSource.createQueryRunner();
@@ -291,7 +1123,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
 
   it('isolates freelance projects and exposes only published deliveries through a revocable portal', async () => {
-    const owner = await createVerifiedUser('freelance-owner@example.test');
+    const owner = await createVerifiedUser(
+      'freelance-owner@example.test',
+      'premium',
+    );
     const outsider = await createVerifiedUser('freelance-other@example.test');
     const ownerData = await owner.get('/auth/me').expect(200);
     const otherData = await outsider.get('/auth/me').expect(200);
@@ -936,7 +1771,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
 
   it('limits concurrent CV creation to three across workspaces', async () => {
-    const owner = await createVerifiedUser('sprint12-cv@example.test');
+    const owner = await createVerifiedUser(
+      'sprint12-cv@example.test',
+      'premium',
+    );
     const first = (await owner.get('/auth/me').expect(200)).body.memberships[0]
       .organizationSlug as string;
     const personalWorkspace = await withCsrf(owner.post('/organizations'))
@@ -1030,7 +1868,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
 
   it('records tenant-scoped payments and refunds with concurrency and immutable history', async () => {
-    const owner = await createVerifiedUser('sprint8-owner@example.test');
+    const owner = await createVerifiedUser(
+      'sprint8-owner@example.test',
+      'premium',
+    );
     const other = await createVerifiedUser('sprint8-member@example.test');
     const ownerProfile = (await owner.get('/auth/me').expect(200)).body;
     const user = (await other.get('/auth/me').expect(200)).body.id as string;
@@ -1258,7 +2099,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
 
   it('consolidates general and synthetic vertical finance without expanding tenant access', async () => {
-    const owner = await createVerifiedUser('sprint9-owner@example.test');
+    const owner = await createVerifiedUser(
+      'sprint9-owner@example.test',
+      'premium',
+    );
     const outsider = await createVerifiedUser('sprint9-outsider@example.test');
     const ownerSlug = (await owner.get('/auth/me').expect(200)).body
       .memberships[0].organizationSlug as string;
@@ -1416,7 +2260,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
 
   it('publishes an isolated public booking flow with normalized quotas and token management', async () => {
-    const owner = await createVerifiedUser('public-booking-owner@example.test');
+    const owner = await createVerifiedUser(
+      'public-booking-owner@example.test',
+      'premium',
+    );
     const profile = (await owner.get('/auth/me').expect(200)).body;
     const org = profile.memberships[0].organizationId as string;
     const slug = profile.memberships[0].organizationSlug as string;
@@ -1921,7 +2768,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
 
   it('isolates Barber notification settings and renders editable templates safely', async () => {
-    const owner = await createVerifiedUser('sprint7-owner@example.test');
+    const owner = await createVerifiedUser(
+      'sprint7-owner@example.test',
+      'premium',
+    );
     const outsider = await createVerifiedUser('sprint7-outsider@example.test');
     const slug = (await owner.get('/auth/me').expect(200)).body.memberships[0]
       .organizationSlug as string;
@@ -2012,7 +2862,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
   it('queues appointment notices with the booking and safely claims them once', async () => {
     barberProvider.send.mockClear();
-    const owner = await createVerifiedUser('sprint7-worker@example.test');
+    const owner = await createVerifiedUser(
+      'sprint7-worker@example.test',
+      'premium',
+    );
     const account = (await owner.get('/auth/me').expect(200)).body;
     const slug = account.memberships[0].organizationSlug as string;
     const barber = `/organizations/${slug}/barber`;
@@ -2604,7 +3457,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
 
   it('creates organizations during onboarding with unique normalized slugs', async () => {
-    const owner = await createVerifiedUser('workspace-owner@example.test');
+    const owner = await createVerifiedUser(
+      'workspace-owner@example.test',
+      'premium',
+    );
     const first = await withCsrf(owner.post('/organizations'))
       .send({
         name: 'Ação Café',
@@ -2636,7 +3492,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
 
   it('requires explicit slug confirmation and prevents slug collisions', async () => {
-    const owner = await createVerifiedUser('slug-owner@example.test');
+    const owner = await createVerifiedUser(
+      'slug-owner@example.test',
+      'premium',
+    );
     const created = await withCsrf(owner.post('/organizations'))
       .send({ name: 'Original Team' })
       .expect(201);
@@ -2669,7 +3528,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
 
   it('enforces distinct Owner, Admin, and Member organization permissions', async () => {
-    const owner = await createVerifiedUser('roles-owner@example.test');
+    const owner = await createVerifiedUser(
+      'roles-owner@example.test',
+      'premium',
+    );
     const admin = await createVerifiedUser('roles-admin@example.test');
     const member = await createVerifiedUser('roles-member@example.test');
     const ownerProfile = await owner.get('/auth/me').expect(200);
@@ -2839,6 +3701,53 @@ describe('Authentication and authorization (e2e)', () => {
       .expect(409);
   });
 
+  it('switches the workspace sponsor without upgrading an employee account', async () => {
+    const owner = await createVerifiedUser(
+      'sponsor-original@example.test',
+      'premium',
+    );
+    const successor = await createVerifiedUser(
+      'sponsor-successor@example.test',
+    );
+    const employee = await createVerifiedUser('sponsor-employee@example.test');
+    const profile = await owner.get('/auth/me').expect(200);
+    const slug = String(profile.body.memberships[0].organizationSlug);
+    const root = '/organizations/' + slug;
+    const nextId = String(
+      (await successor.get('/auth/me').expect(200)).body.id,
+    );
+    for (const email of [
+      'sponsor-successor@example.test',
+      'sponsor-employee@example.test',
+    ]) {
+      await withCsrf(owner.post(root + '/members'))
+        .send({ email, role: 'member' })
+        .expect(201);
+    }
+    const planCode = async () =>
+      String((await employee.get(root).expect(200)).body.commercialPlan.code);
+    expect(await planCode()).toBe('premium');
+    expect((await employee.get('/commerce/me').expect(200)).body.code).toBe(
+      'free',
+    );
+    await dataSource.query(
+      `UPDATE organization_memberships m SET role='owner',created_at=statement_timestamp()+interval '1 second'
+       FROM organizations o WHERE m.organization_id=o.id AND m.user_id=$1 AND o.slug=$2`,
+      [nextId, slug],
+    );
+    expect(await planCode()).toBe('premium');
+    await withCsrf(owner.post(root + '/members/me/leave')).expect(200);
+    expect(await planCode()).toBe('free');
+    await dataSource.query(
+      "INSERT INTO commercial_grants(user_id,plan_code,reason) VALUES($1,'premium','Successor test grant')",
+      [nextId],
+    );
+    expect(await planCode()).toBe('premium');
+    expect((await employee.get('/commerce/me').expect(200)).body.code).toBe(
+      'free',
+    );
+  });
+
   it('checks module activation and per-member read permissions on the API', async () => {
     const owner = await createVerifiedUser('modules-owner@example.test');
     const member = await createVerifiedUser('modules-member@example.test');
@@ -2867,7 +3776,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
 
   it('enforces Barber activation, membership permissions, tenant isolation, and Owner-only professional deletion', async () => {
-    const owner = await createVerifiedUser('barber-owner@example.test');
+    const owner = await createVerifiedUser(
+      'barber-owner@example.test',
+      'premium',
+    );
     const admin = await createVerifiedUser('barber-admin@example.test');
     const member = await createVerifiedUser('barber-member@example.test');
     const otherOwner = await createVerifiedUser(
@@ -2939,6 +3851,7 @@ describe('Authentication and authorization (e2e)', () => {
   it('calculates availability, rejects concurrent bookings, preserves snapshots and respects exception lifecycle', async () => {
     const owner = await createVerifiedUser(
       'barber-scheduling-owner@example.test',
+      'premium',
     );
     const slug = (await owner.get('/auth/me').expect(200)).body.memberships[0]
       .organizationSlug as string;
@@ -3180,6 +4093,7 @@ describe('Authentication and authorization (e2e)', () => {
   it('scopes appointment reads and dashboard to authorized professionals for Members', async () => {
     const owner = await createVerifiedUser(
       'barber-read-scope-owner@example.test',
+      'premium',
     );
     const admin = await createVerifiedUser(
       'barber-read-scope-admin@example.test',
@@ -3700,6 +4614,7 @@ describe('Authentication and authorization (e2e)', () => {
   it('prevents same-client overlaps while allowing adjacent and cross-organization bookings', async () => {
     const owner = await createVerifiedUser(
       'barber-client-conflict-owner@example.test',
+      'premium',
     );
     const otherOwner = await createVerifiedUser(
       'barber-client-conflict-other@example.test',
@@ -4105,7 +5020,10 @@ describe('Authentication and authorization (e2e)', () => {
   });
 
   it('scopes client operations to the responsible professional and preserves clients when the professional is deleted', async () => {
-    const owner = await createVerifiedUser('barber-data-owner@example.test');
+    const owner = await createVerifiedUser(
+      'barber-data-owner@example.test',
+      'premium',
+    );
     const admin = await createVerifiedUser('barber-data-admin@example.test');
     const member = await createVerifiedUser('barber-data-member@example.test');
     const slug = (await owner.get('/auth/me').expect(200)).body.memberships[0]

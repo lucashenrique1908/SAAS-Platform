@@ -1,3 +1,7 @@
+import {
+  assertMonthlyBookingQuota,
+  assertWorkspaceQuota,
+} from '../commerce/entitlements.js';
 import { Injectable } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { BarberAppointment, BarberClient } from './barber.entities.js';
@@ -86,6 +90,13 @@ export class BarberBookingSource implements BookingSource {
     holdUntil?: Date,
     movingIds: readonly string[] = [],
   ) {
+    if (!previous) {
+      await assertMonthlyBookingQuota(
+        manager,
+        context.organizationId,
+        context.timezone,
+      );
+    }
     const item = await this.scheduling.buildAppointment(
       manager,
       context.organizationId,
@@ -173,6 +184,7 @@ export class BarberBookingSource implements BookingSource {
   }
 
   async createClient(manager: EntityManager, input: BookingClient) {
+    await assertWorkspaceQuota(manager, input.organizationId, 'customers');
     const clients = manager.getRepository(BarberClient);
     const client = await clients.save(
       clients.create({

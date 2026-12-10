@@ -2,7 +2,7 @@
 
 | Sprint | Planeamento                                                                                                                                  |
 | ------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| 14     | Hairdresser e Dentist com reutilização das capacidades compartilhadas. Separar o domínio clínico.                                            |
+| 14     | Preparação comercial, administração global, assinaturas, integrações externas e demonstração.                                                |
 | 15     | Integrar fornecedores reais, credenciais, webhooks e processamento externo. [Backlog de integrações](SAAS_EXTERNAL_INTEGRATIONS_BACKLOG.md). |
 | 16     | Regressão global, fornecedores, segurança, privacidade, acessibilidade, concorrência, desempenho e recuperação.                              |
 | 17     | Documentação final, configuração de produção, alojamento, domínios, deploy, monitorização e procedimentos operacionais.                      |
@@ -40,3 +40,7 @@ Antes da produção, validar retenção do histórico de identidade, rotação d
 ## Verificação de 4 de dezembro de 2026
 
 Na próxima validação integrada, recolher evidência de recuperação do catálogo, concorrência PostgreSQL e paridade entre Financeiro e Relatórios com os mesmos filtros. Antes da produção, ensaiar entrega e falhas dos fornecedores reais, retenção e rotação da identidade pública, backups e recuperação, abuso distribuído e observabilidade.
+
+## Revisão de escopo da Sprint 14
+
+Hairdresser e Dentist saíram do escopo de implementação da Sprint 14. A proposta é reservar uma entrega posterior para as verticais sobre as capacidades da Sprint 13. As sprints 15, 16 e 17 mantêm os seus números e objetivos. A Sprint 15 continua a tratar a ativação dos fornecedores ainda pendentes.
