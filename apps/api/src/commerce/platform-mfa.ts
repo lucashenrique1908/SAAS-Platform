@@ -17,8 +17,6 @@ import { randomBytes } from 'node:crypto';
 import * as argon2 from 'argon2';
 import { DataSource, type EntityManager } from 'typeorm';
 import type { AuthenticatedRequest } from '../auth/auth.types.js';
-import { PlatformAdminGuard } from '../auth/guards/platform-admin.guard.js';
-import { LocalPlatformAdminGuard } from './platform-access.js';
 import {
   decryptFactor,
   encodeBase32,
@@ -89,8 +87,24 @@ class RecoverFactor extends BeginFactor {
   code!: string;
 }
 
+@Injectable()
+export class EnrollmentGuard implements CanActivate {
+  constructor(private readonly data: DataSource) {}
+  async canActivate(ctx: ExecutionContext) {
+    const req = ctx.switchToHttp().getRequest<AuthenticatedRequest>();
+    const [row] = await this.data.query<{ admin: boolean; owner: boolean }[]>(
+      `SELECT
+ EXISTS(SELECT 1 FROM platform_administrators WHERE user_id=$1) AS admin,
+ EXISTS(SELECT 1 FROM organization_memberships WHERE user_id=$1 AND role='owner') OR
+ EXISTS(SELECT 1 FROM platform_mfa WHERE user_id=$1 AND secret IS NOT NULL) AS owner`,
+      [req.authUser!.id],
+    );
+    if (row.admin) return req.authUser!.platformRole === 'platform_admin';
+    return row.owner && req.authUser!.platformRole !== 'platform_admin';
+  }
+}
 @Controller('super-admin/mfa')
-@UseGuards(PlatformAdminGuard, LocalPlatformAdminGuard)
+@UseGuards(EnrollmentGuard)
 @Throttle({ default: { limit: 8, ttl: 60000 } })
 export class PlatformMfaController {
   constructor(private readonly data: DataSource) {}
@@ -106,7 +120,11 @@ export class PlatformMfaController {
       configured: Boolean(platformMfaKey()),
       enabled: Boolean(factor?.secret),
       verified: Boolean(factor?.verified),
-      needsBootstrap: !allowUnenrolledLocal() && !factor?.secret,
+      administrator: req.authUser!.platformRole === 'platform_admin',
+      needsBootstrap:
+        req.authUser!.platformRole === 'platform_admin' &&
+        !allowUnenrolledLocal() &&
+        !factor?.secret,
     };
   }
 
@@ -119,17 +137,20 @@ export class PlatformMfaController {
     const secret = randomBytes(20);
     const setup = encodeBase32(secret);
     return this.data.transaction(async (manager) => {
-      await manager.query(
-        'SELECT user_id FROM platform_administrators WHERE user_id=$1 FOR UPDATE',
-        [userId],
-      );
+      await manager.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [
+        userId,
+      ]);
       const [factor] = await manager.query<Factor[]>(
         factorQuery + ' FOR UPDATE',
         [userId, req.authSession!.id],
       );
       if (factor?.secret && !factor.verified)
         throw new ForbiddenException('Verify the current factor first.');
-      if (!factor?.secret && !allowUnenrolledLocal()) {
+      if (
+        req.authUser!.platformRole === 'platform_admin' &&
+        !factor?.secret &&
+        !allowUnenrolledLocal()
+      ) {
         const bootstrap = process.env.PLATFORM_MFA_BOOTSTRAP;
         if (
           !bootstrap ||

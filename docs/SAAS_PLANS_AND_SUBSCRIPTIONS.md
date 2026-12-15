@@ -14,7 +14,7 @@ As quotas documentadas nos planos são aplicadas nas operações de escrita pelo
 
 A gestão de contactos compartilhados consolida vínculos a registos profissionais existentes. O catálogo não define uma quota independente para esses vínculos, tarefas, equipas ou documentos. O downgrade conserva os registos e aplica os limites a novas criações. As ligações já emitidas do portal continuam válidas até expiração ou revogação. Reservas existentes continuam consultáveis e canceláveis segundo as políticas aplicáveis.
 
-Pagamento confirmado ativa Premium após reconciliação do webhook. A tolerância de sete dias parte da primeira transição conhecida para `past_due` após ativação, com preservação da data em novas entregas. O cancelamento programado deixa o acesso vigente até ao fim do período.
+Pagamento confirmado ativa Premium após reconciliação do webhook. A tolerância de três dias parte da primeira transição conhecida para `past_due` após ativação, com preservação da data em novas entregas. O cancelamento programado deixa o acesso vigente até ao fim do período.
 
 A quota mensal Barber conta agendamentos criados no mês civil do workspace. Inclui criações internas e públicas. Remarcações de registos existentes não criam nova utilização. No downgrade, as quotas travam novas criações acima do limite, mantendo consulta e edição dos registos existentes sujeitas à autorização normal. Um projeto freelance inativo só pode voltar ao conjunto ativo quando houver capacidade.
 

@@ -8,7 +8,7 @@ import {
 } from 'typeorm';
 
 export type DeveloperIntegrationProvider =
-  'github' | 'google_calendar' | 'linkedin';
+  'gitlab' | 'github' | 'google_calendar' | 'linkedin';
 
 @Entity({ name: 'developer_integrations' })
 @Index(

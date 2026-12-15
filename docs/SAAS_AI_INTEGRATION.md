@@ -1,0 +1,5 @@
+# Assistente de apoio
+
+POST /commerce/support/ask usa a sessão, um vocabulário fechado e a [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create). O modelo apenas escolhe um tema entre respostas locais. Não recebe histórico, SQL, dados de sessão ou texto livre. Sem ferramentas. Em teste, chamadas externas ficam desativadas.
+
+Ativação privada requer OPENAI_API_KEY, SUPPORT_AI_ENABLED, SUPPORT_AI_MODEL, SUPPORT_AI_DAILY_<PLANO>, SUPPORT_AI_DAILY_MICROS e SUPPORT_AI_MICROS_PER_TOKEN. O operador deve validar a unidade monetária e definir uma taxa conservadora. O bloqueio transacional serializa reservas de 576 tokens por pedido numa janela móvel de 24 horas. São 64 de saída e uma estimativa máxima de 512 de entrada a validar por modelo. Falhas conservam a reserva. Custos estimados não representam faturas. Não ativar antes de testar concorrência, contagem, orçamento, alertas e limites por organização. Apenas suporte de conta está preparado. IA profissional e recrutamento permanecem sem ativação ou decisões automatizadas.

@@ -42,6 +42,7 @@ import {
 import { BOOKING_SOURCES, type BookingSource } from './booking-source.js';
 import { PublicBookingService } from './public-booking.service.js';
 
+import { BookingDelivery } from './booking-delivery.js';
 import {
   PublicBookingIdentityService,
   PublicBookingVerificationProvider,
@@ -219,8 +220,16 @@ class PublicBookingController {
     SimulatedPublicBookingVerificationProvider,
     {
       provide: PublicBookingVerificationProvider,
-      useExisting: SimulatedPublicBookingVerificationProvider,
+      inject: [SimulatedPublicBookingVerificationProvider, BookingDelivery],
+      useFactory: (
+        simulator: SimulatedPublicBookingVerificationProvider,
+        provider: BookingDelivery,
+      ) =>
+        ['production', 'staging'].includes(process.env.NODE_ENV ?? '')
+          ? provider
+          : simulator,
     },
+    BookingDelivery,
   ],
 })
 export class PublicBookingModule {

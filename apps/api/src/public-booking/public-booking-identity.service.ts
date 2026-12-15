@@ -23,6 +23,9 @@ export abstract class PublicBookingVerificationProvider {
     channel: VerificationChannel,
     destination: string,
     code: string,
+    delivery?: 'sms' | 'whatsapp',
+    organization?: string,
+    flowHash?: string,
   ): Promise<void>;
 }
 
@@ -112,7 +115,12 @@ export class PublicBookingIdentityService {
     };
   }
 
-  async start(organization: string, module: string, contact: BookingContact) {
+  async start(
+    organization: string,
+    module: string,
+    contact: BookingContact,
+    delivery: 'sms' | 'whatsapp' = 'sms',
+  ) {
     const key = this.assertAvailable();
     const flow = randomBytes(32).toString('base64url');
     const flowHash = this.digest(key, ['flow', flow]);
@@ -181,7 +189,14 @@ export class PublicBookingIdentityService {
     try {
       await Promise.all(
         channels.map((channel) =>
-          this.provider.send(channel, contact[channel], codes[channel]),
+          this.provider.send(
+            channel,
+            contact[channel],
+            codes[channel],
+            delivery,
+            organization,
+            flowHash,
+          ),
         ),
       );
     } catch {

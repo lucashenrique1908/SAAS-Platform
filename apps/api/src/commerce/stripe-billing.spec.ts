@@ -4,6 +4,58 @@ import type { DataSource } from 'typeorm';
 import { applyStripeEvent } from './stripe-billing.js';
 
 describe('Stripe Test Mode financial records', () => {
+  it('queues one warning when the provider keeps a subscription past due', async () => {
+    const statements: string[] = [];
+    let status = 'active';
+    const query = (sql: string) => {
+      statements.push(sql);
+      if (sql.includes('commercial_stripe_events')) return [{ id: 'event' }];
+      if (sql.includes('FOR UPDATE'))
+        return [{ subscriptionId: 'sub_demo', status }];
+      if (sql.includes('commercial_price_versions'))
+        return [{ period: 'month' }];
+      if (sql.includes('UPDATE commercial_stripe_accounts'))
+        status = 'past_due';
+      return [];
+    };
+    const data = {
+      transaction: (
+        work: (manager: { query: typeof query }) => Promise<unknown>,
+      ) => work({ query }),
+    } as unknown as DataSource;
+    const config = {
+      stripe: {
+        subscriptions: {
+          retrieve: vi.fn().mockResolvedValue({
+            id: 'sub_demo',
+            status: 'past_due',
+            cancel_at: null,
+            cancel_at_period_end: false,
+            items: {
+              data: [
+                {
+                  price: { id: 'price_demo', unit_amount: 599 },
+                  current_period_end: 1000,
+                },
+              ],
+            },
+          }),
+        },
+      },
+    } as unknown as Parameters<typeof applyStripeEvent>[1];
+    for (const id of ['evt_first', 'evt_retry']) {
+      const event = {
+        id,
+        type: 'customer.subscription.updated',
+        livemode: false,
+        data: { object: { id: 'sub_demo', customer: 'cus_demo' } },
+      } as unknown as Stripe.Event;
+      await applyStripeEvent(data, config, event);
+    }
+    expect(
+      statements.filter((sql) => sql.includes('INSERT INTO account_mail')),
+    ).toHaveLength(1);
+  });
   it('uses the canonical invoice and ignores a repeated event', async () => {
     const query = vi
       .fn()

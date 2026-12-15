@@ -5,6 +5,7 @@
  *
  * Arquitetura: funciona como módulo raiz e ponto de organização para módulos futuros.
  */
+import { connectionOptions } from './database/connection.js';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
@@ -13,8 +14,11 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { resolve } from 'node:path';
 import { AuthModule } from './auth/auth.module.js';
 import { CsrfGuard } from './auth/guards/csrf.guard.js';
+import { SharedLimitsGuard } from './auth/guards/shared-limits.guard.js';
+import { LaunchMfaGuard } from './auth/guards/launch-mfa.guard.js';
 import { SessionAuthGuard } from './auth/guards/session-auth.guard.js';
 import { AppController } from './app.controller.js';
+import { HealthController } from './health.controller.js';
 import { AppService } from './app.service.js';
 import { OrganizationsModule } from './organizations/organizations.module.js';
 import { SchedulingModule } from './scheduling/scheduling.module.js';
@@ -61,6 +65,7 @@ import {
 
         return {
           type: 'postgres' as const,
+          ...connectionOptions(process.env.NODE_ENV),
           host: config.getOrThrow<string>('POSTGRES_HOST'),
           port: config.getOrThrow<number>('POSTGRES_PORT'),
           username: config.getOrThrow<string>('POSTGRES_USER'),
@@ -86,12 +91,14 @@ import {
     ReportingModule.register([BarberReportingSource, DeveloperReportingSource]),
     PublicBookingModule.register([BarberBookingSource], [BarberModule]),
   ],
-  controllers: [AppController],
+  controllers: [AppController, HealthController],
   providers: [
     AppService,
     { provide: APP_GUARD, useClass: SessionAuthGuard },
     { provide: APP_GUARD, useClass: CsrfGuard },
     { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_GUARD, useClass: SharedLimitsGuard },
+    { provide: APP_GUARD, useClass: LaunchMfaGuard },
   ],
 })
 export class AppModule {}

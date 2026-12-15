@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -23,7 +24,12 @@ import { RepositoryImportDto } from './dto/repository-import.dto.js';
 import { DeveloperIntegrationsService } from './developer-integrations.service.js';
 
 function integrationProvider(value: string): DeveloperIntegrationProvider {
-  if (value === 'github' || value === 'linkedin' || value === 'google_calendar')
+  if (
+    value === 'gitlab' ||
+    value === 'github' ||
+    value === 'linkedin' ||
+    value === 'google_calendar'
+  )
     return value;
   throw new BadRequestException('Unknown integration provider.');
 }
@@ -64,6 +70,14 @@ export class DeveloperIntegrationsController {
       request.organization!.id,
       request.authUser!.id,
       integrationProvider(provider),
+    );
+  }
+
+  @Get('gitlab/repositories')
+  gitlab(@Req() request: AuthenticatedRequest) {
+    return this.integrations.gitlabRepositories(
+      request.organization!.id,
+      request.authUser!.id,
     );
   }
 
@@ -142,6 +156,23 @@ export class DeveloperIntegrationsController {
       request.organization!.id,
       request.authUser!.id,
       eventId,
+    );
+  }
+
+  @Post(':provider/projects/:id/sync')
+  @RequireModulePermissions('developer:write')
+  sync(
+    @Req() req: AuthenticatedRequest,
+    @Param('provider') provider: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    if (provider !== 'github' && provider !== 'gitlab')
+      throw new BadRequestException();
+    return this.integrations.syncPublicProject(
+      req.organization!.id,
+      req.authUser!.id,
+      provider,
+      id,
     );
   }
 

@@ -129,6 +129,9 @@ async function Dashboard({ searchParams }: { searchParams: SearchParams }) {
   return (
     <main className="mx-auto w-full min-w-0 max-w-5xl space-y-6 p-4 sm:p-6 [&_fieldset]:min-w-0 [&_label]:min-w-0 [&_li]:break-words [&_select]:w-full [&_select]:min-w-0 [&_select]:max-w-full">
       <h1 className="text-3xl font-semibold">Administração da plataforma</h1>
+      <Link href="/super-admin/support" className="underline">
+        Pedidos de apoio
+      </Link>
       <Link href="/super-admin/mfa" className="underline">
         Segundo fator administrativo
       </Link>

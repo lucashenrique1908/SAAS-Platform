@@ -1,0 +1,7 @@
+# Segurança de ficheiros
+
+publishPdf verifica nome, extensão, MIME declarado, tamanho, marcadores PDF e alguns padrões de conteúdo ativo. Mantém cópia temporária em memória e chama MalwareScanner antes de publicar. A análise indisponível, desconhecida ou negativa bloqueia a gravação. Os testes usam respostas controladas. A verificação de marcadores não substitui análise estrutural nem antivírus.
+
+Developer verifica extensão, MIME declarado e assinatura antes de submeter imagens e PDFs ao [ClamD INSTREAM](https://docs.clamav.net/manual/Usage/ClamdProtocol.html) em loopback na porta 3310. O portal aplica o mesmo controlo a PDFs antes da gravação no PostgreSQL. Requer daemon privado com assinaturas atualizadas. Sem ele os uploads falham com 503. O teste E2E substitui apenas o scanner. Falta ensaio com ClamAV real e validação estrutural de imagens.
+
+LocalFileStorage rejeita novas gravações em staging e produção. Nesses ambientes, DocumentsModule requer PRIVATE_STORAGE_ENDPOINT HTTPS e PRIVATE_STORAGE_TOKEN no backend. O gateway deve aceitar GET, PUT condicional com If-None-Match e DELETE por chave organização/UUID.extensão. A conta de serviço exige acesso mínimo e bloqueio de leitura pública. Sem configuração a aplicação não inicia. Objetos antigos sem prefixo exigem migração controlada antes do uso. O portal continua a guardar PDFs na base. Faltam fornecedor, quotas agregadas, registos de downloads, URLs temporárias e cópias independentes.

@@ -90,7 +90,7 @@ export default function PricingPage() {
           <p>
             A adesão Premium pode ser gerida na página de assinatura. Um
             cancelamento agendado mantém o acesso até ao fim do período. Uma
-            falha de renovação tem uma tolerância de sete dias.
+            falha de renovação tem uma tolerância de três dias.
           </p>
         </details>
         <details>

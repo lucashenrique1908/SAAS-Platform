@@ -228,6 +228,14 @@ export class BarberPaymentsService {
         return { id: prior.id };
       }
       const totals = await this.totals(manager, org, id);
+      if (!originalId) {
+        const reserved = await manager.query<unknown[]>(
+          "SELECT 1 FROM connect_orders WHERE organization_id=$1 AND appointment_id=$2 AND status<>'canceled'",
+          [org, id],
+        );
+        if (reserved.length)
+          throw new ConflictException('Connect payment already reserved.');
+      }
       let method: { id: string; name: string };
       if (originalId) {
         const [original] = await manager.query<

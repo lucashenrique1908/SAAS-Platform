@@ -1,0 +1,5 @@
+# Operação
+
+GET /health testa uma consulta PostgreSQL e devolve 503 genérico em falha. Monitorizar externamente a página de preços e a API, latência, 5xx, autenticação, filas, webhooks, armazenamento e consumo. Deduplicar por ambiente, serviço e incidente até recuperação. O CI semanal de segunda às 04h17 UTC executa validações locais e grava um resumo. Falta configurar alertas, métricas e diagnóstico por verificação.
+
+Em indisponibilidade, suspender alterações, comparar o SHA e restaurar a versão estável. Em corrupção ou falha de backup, bloquear escritas afetadas, preservar evidências e restaurar isoladamente. Em cobranças divergentes, interromper novas tentativas e reconciliar eventos assinados antes de retomar. Em consumo anómalo, desativar o provedor e rever reservas. Em acesso suspeito, revogar sessões e chaves afetadas, avaliar impacto com o responsável por privacidade e coordenar comunicações. Em vulnerabilidade grave, impedir promoção, corrigir, testar e rever exposição. Registar cronologia, responsável e evidência da recuperação.

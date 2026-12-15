@@ -6,6 +6,76 @@ import { OrganizationForm } from "@/components/workspace/organization-form";
 import { useWorkspace } from "@/components/workspace/workspace-shell";
 import { organizationRequest } from "@/lib/auth-api";
 
+function ConnectSettings({ slug }: { slug: string }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const path = encodeURIComponent(slug) + "/connect";
+  async function run(onboarding: boolean) {
+    setBusy(true);
+    try {
+      if (onboarding) {
+        const { url } = await organizationRequest<{ url: string }>(
+          path + "/onboarding",
+          { method: "POST" },
+        );
+        if (new URL(url).origin !== "https://connect.stripe.com")
+          throw new Error();
+        window.location.assign(url);
+        return;
+      }
+      const state = await organizationRequest<{ linked: boolean }>(path);
+      if (!state.linked) {
+        setMessage("No account linked.");
+        return;
+      }
+      const result = await organizationRequest<{
+        charges: boolean;
+        payouts: boolean;
+        transfers: boolean;
+        pending: string[];
+      }>(path + "/sync", { method: "POST" });
+      setMessage(
+        [
+          "Charges: " + (result.charges ? "enabled" : "disabled"),
+          "Payouts: " + (result.payouts ? "enabled" : "disabled"),
+          "Transfers: " + (result.transfers ? "enabled" : "disabled"),
+          "Requirements: " + (result.pending.join(", ") || "none"),
+        ].join(" · "),
+      );
+    } catch {
+      setMessage("Stripe Connect test environment unavailable.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="space-y-3 rounded-xl border bg-card p-5 sm:p-7">
+      <h2 className="text-lg font-semibold">Stripe Connect · Test mode</h2>
+      <p>
+        Link the organization account for test onboarding. No payments will be
+        taken.
+      </p>
+      <fieldset disabled={busy} className="flex flex-wrap gap-3">
+        <button
+          className="rounded border px-3 py-2"
+          onClick={() => void run(true)}
+        >
+          Start or resume onboarding
+        </button>
+        <button
+          className="rounded border px-3 py-2"
+          onClick={() => void run(false)}
+        >
+          Check account status
+        </button>
+      </fieldset>
+      <p role="status" className="break-words">
+        {message}
+      </p>
+    </section>
+  );
+}
+
 export default function OrganizationSettingsPage() {
   const workspace = useWorkspace();
   const router = useRouter();
@@ -73,6 +143,9 @@ export default function OrganizationSettingsPage() {
           Update organization information and access.
         </p>
       </header>
+      {role === "owner" && (
+        <ConnectSettings key={organization.slug} slug={organization.slug} />
+      )}
       {canManage ? (
         <section className="rounded-xl border bg-card p-5 sm:p-7">
           <h2 className="mb-6 text-lg font-semibold">General information</h2>

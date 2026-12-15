@@ -1,4 +1,10 @@
 import { assertPlanLimit, workspacePlan } from './entitlements.js';
+import { consume } from '../auth/guards/shared-limits.guard.js';
+import {
+  ConnectController,
+  ProfessionalConnectController,
+  ConnectEventsController,
+} from './connect.controller.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -181,11 +187,11 @@ class ExternalProjectManagementController {
             AND (payload->>'renewalOn')::date BETWEEN (statement_timestamp() AT TIME ZONE 'UTC')::date
             AND (statement_timestamp() AT TIME ZONE 'UTC')::date+30)::int AS "upcomingRenewals",
           coalesce(sum((payload->>'amountCents')::bigint) FILTER(WHERE category='payment.status' AND payload->>'status'='pending'),0)::text AS "pendingCents",
-          coalesce((SELECT jsonb_agg(to_jsonb(h) ORDER BY h."receivedAt" DESC,h.id DESC) FROM (
+          coalesce((SELECT jsonb_agg(to_jsonb(h) ORDER BY h."receivedAt" DESC,h.id::bigint DESC) FROM (
             SELECT id::text,coalesce(payload->>'reference',external_id) AS reference,
               coalesce(payload->>'status','paid') AS status,payload->>'amountCents' AS "amountCents",created_at AS "receivedAt"
             FROM external_project_events WHERE project_id=p.id AND kind IN ('payment.status','student.payment-recorded')
-            ORDER BY created_at DESC,id DESC LIMIT 20
+            ORDER BY created_at DESC,external_project_events.id DESC LIMIT 20
           ) h),'[]'::jsonb) AS "paymentHistory"
         FROM current_state
       ) education_stats ON p.kind='education'
@@ -331,6 +337,7 @@ class ExternalEventsController {
     identify(credential.projectId);
     if (!credential.scopes.includes(scope))
       throw new ForbiddenException('Scope required.');
+    await consume(manager, 'integration', 'credential:' + credential.id);
     await manager.query(
       'UPDATE external_project_credentials SET last_used_at=now() WHERE id=$1',
       [credential.id],
@@ -395,7 +402,9 @@ class ExternalEventsController {
   ) {
     if (
       before !== undefined &&
-      (typeof before !== 'string' || !/^[1-9]\d{0,17}$/.test(before))
+      (typeof before !== 'string' ||
+        !/^[1-9]\d{0,18}$/.test(before) ||
+        BigInt(before) > 9223372036854775807n)
     ) {
       throw new BadRequestException('Invalid event cursor.');
     }
@@ -406,7 +415,7 @@ class ExternalEventsController {
         return manager.query(
           `
         SELECT id::text,external_id AS "externalId",kind,payload,created_at AS "createdAt"
-        FROM external_project_events WHERE project_id=$1 AND ($2::bigint IS NULL OR id<$2::bigint) ORDER BY id DESC LIMIT 50
+        FROM external_project_events e WHERE e.project_id=$1 AND ($2::bigint IS NULL OR e.id<$2::bigint) ORDER BY e.id DESC LIMIT 50
       `,
           [projectId, before ?? null],
         );
@@ -494,9 +503,20 @@ class ExternalEventsController {
   }
 }
 
+import { SimulationController } from './settlement.js';
+import { ChannelController } from './channels.js';
+
 @Module({
   imports: [TypeOrmModule.forFeature([Organization, OrganizationMembership])],
-  controllers: [ExternalProjectManagementController, ExternalEventsController],
+  controllers: [
+    ExternalProjectManagementController,
+    ExternalEventsController,
+    ConnectController,
+    ProfessionalConnectController,
+    SimulationController,
+    ChannelController,
+    ConnectEventsController,
+  ],
   providers: [OrganizationAccessGuard],
 })
 export class ExternalProjectsModule {}

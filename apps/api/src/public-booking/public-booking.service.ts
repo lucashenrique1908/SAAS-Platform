@@ -546,10 +546,17 @@ export class PublicBookingService {
       false,
       true,
     );
-    return this.identity.start(organizationId, module, {
-      phone: normalizeBookingPhone(input.phone),
-      email: input.email,
-    });
+    if (input.delivery === 'whatsapp' && input.whatsappConsent !== true)
+      throw new BadRequestException('WhatsApp consent required.');
+    return this.identity.start(
+      organizationId,
+      module,
+      {
+        phone: normalizeBookingPhone(input.phone),
+        email: input.email,
+      },
+      input.delivery ?? 'sms',
+    );
   }
 
   async verifyContact(

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { organizationRequest } from "@/lib/auth-api";
 
 type Integration = {
-  provider: "github" | "linkedin" | "google_calendar";
+  provider: "gitlab" | "github" | "linkedin" | "google_calendar";
   connected: boolean;
   accountName: string | null;
   scopes: string[];
@@ -18,6 +18,7 @@ type CalendarEvent = {
 };
 const labels: Record<Integration["provider"], string> = {
   github: "GitHub",
+  gitlab: "GitLab",
   linkedin: "LinkedIn",
   google_calendar: "Google Calendar",
 };
@@ -39,6 +40,26 @@ export function DeveloperIntegrations({
   );
   const [busy, setBusy] = useState<string | null>(null);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [projects, setProjects] = useState<{ url: string; fullName: string }[]>(
+    [],
+  );
+  async function loadGitlab() {
+    setBusy("gitlab");
+    setProjects([]);
+    try {
+      const rows = await organizationRequest<
+        { url: string; fullName: string }[]
+      >(`${path}/gitlab/repositories`);
+      setProjects(rows);
+      setMessage(rows.length ? "" : "No public GitLab projects found.");
+    } catch {
+      setMessage(
+        "Unable to load public projects. Verify the GitLab connection.",
+      );
+    } finally {
+      setBusy(null);
+    }
+  }
   const [eventTitle, setEventTitle] = useState("");
   const [eventStart, setEventStart] = useState("");
   const [eventEnd, setEventEnd] = useState("");
@@ -82,6 +103,7 @@ export function DeveloperIntegrations({
     setMessage("");
     try {
       await organizationRequest(`${path}/${provider}`, { method: "DELETE" });
+      if (provider === "gitlab") setProjects([]);
       await load();
     } catch (error) {
       setMessage(
@@ -206,7 +228,7 @@ export function DeveloperIntegrations({
         </p>
       )}
       <ul className="space-y-3">
-        {(["github", "linkedin", "google_calendar"] as const).map(
+        {(["github", "gitlab", "linkedin", "google_calendar"] as const).map(
           (provider) => {
             const item = items.find(
               (candidate) => candidate.provider === provider,
@@ -254,6 +276,28 @@ export function DeveloperIntegrations({
           },
         )}
       </ul>
+      {items.find((item) => item.provider === "gitlab")?.connected && (
+        <section className="space-y-3 rounded-xl border p-5">
+          <h2 className="text-lg font-semibold">GitLab</h2>
+          <button
+            type="button"
+            className="rounded-md border px-3 py-2"
+            disabled={busy === "gitlab"}
+            onClick={() => void loadGitlab()}
+          >
+            Load public projects
+          </button>
+          <ul>
+            {projects.map((project) => (
+              <li className="break-words" key={project.url}>
+                <a href={project.url} rel="noreferrer" className="underline">
+                  {project.fullName}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {items.find((item) => item.provider === "google_calendar")?.connected && (
         <div className="space-y-4 rounded-xl border p-5">
           <h2 className="text-lg font-semibold">Google Calendar events</h2>

@@ -10,6 +10,8 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { isPdf } from '../documents/document-format.js';
+import { checkedPdf, requireClean } from '../documents/quarantine.js';
+import { localScanner } from '../documents/clamd.js';
 import { Organization } from '../organizations/organization.entity.js';
 import { OrganizationMembership } from '../organizations/organization-membership.entity.js';
 import { DeveloperCertification } from './developer-certification.entity.js';
@@ -24,6 +26,7 @@ import { FILE_STORAGE, type FileStorage } from '../documents/file-storage.js';
 export type BufferedDeveloperUpload = {
   buffer: Buffer;
   originalname: string;
+  mimetype?: string;
   size: number;
 };
 
@@ -233,6 +236,27 @@ export class DeveloperFilesService {
       throw new BadRequestException(
         'Project covers must be PNG, JPEG, or WebP images.',
       );
+    const extension = detected.extension === '.jpg' ? /\.jpe?g$/i : null;
+    if (
+      upload.mimetype !== detected.mimeType ||
+      !upload.originalname ||
+      /[\\/]/.test(upload.originalname) ||
+      upload.originalname.includes('..') ||
+      !(extension
+        ? extension.test(upload.originalname)
+        : upload.originalname.toLowerCase().endsWith(detected.extension))
+    )
+      throw new BadRequestException('Invalid file metadata.');
+    const snapshot = Buffer.from(upload.buffer);
+    if (detected.extension === '.pdf') {
+      await checkedPdf(
+        localScanner,
+        { data: snapshot, mime: upload.mimetype, name: upload.originalname },
+        max,
+      );
+    } else {
+      await requireClean(localScanner, snapshot);
+    }
     const originalName =
       Array.from(basename(upload.originalname || 'upload'))
         .filter((character) => character.charCodeAt(0) >= 0x20)
@@ -244,14 +268,14 @@ export class DeveloperFilesService {
         profileId: profile.id,
         ownerUserId: userId,
         purpose,
-        storageKey: `${randomUUID()}${detected.extension}`,
+        storageKey: `${profile.organizationId}/${randomUUID()}${detected.extension}`,
         originalName,
         mimeType: detected.mimeType,
         sizeBytes: upload.buffer.length,
       }),
     );
     try {
-      await this.storage.put(file.storageKey, upload.buffer);
+      await this.storage.put(file.storageKey, snapshot);
     } catch (error) {
       await this.files.delete({ id: file.id });
       throw error;
@@ -289,6 +313,11 @@ export class DeveloperFilesService {
     let buffer: Buffer;
     try {
       buffer = await this.storage.get(file.storageKey);
+      if (
+        buffer.length !== file.sizeBytes ||
+        this.detectType(buffer).mimeType !== file.mimeType
+      )
+        throw new NotFoundException();
     } catch {
       throw new NotFoundException('File not found.');
     }

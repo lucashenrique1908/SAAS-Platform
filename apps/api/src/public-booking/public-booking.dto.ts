@@ -52,6 +52,8 @@ export class PublicBookingTimeDto extends PublicBookingSlotDto {
 }
 
 export class PublicBookingContactDto {
+  @IsOptional() @IsIn(['sms', 'whatsapp']) delivery?: 'sms' | 'whatsapp';
+  @IsOptional() @IsBoolean() whatsappConsent?: boolean;
   @IsString() @Length(5, 40) phone!: string;
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toLowerCase() : value,
