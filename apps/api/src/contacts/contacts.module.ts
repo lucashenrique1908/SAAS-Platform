@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ClientImportController } from './client-import.controller.js';
 import {
   BadRequestException,
   Body,
@@ -178,7 +179,7 @@ class WorkspaceContactsController {
     OrganizationsModule,
     TypeOrmModule.forFeature([Organization, OrganizationMembership]),
   ],
-  controllers: [WorkspaceContactsController],
+  controllers: [WorkspaceContactsController, ClientImportController],
   providers: [OrganizationAccessGuard],
 })
 export class ContactsModule {}

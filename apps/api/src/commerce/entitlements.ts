@@ -47,14 +47,14 @@ export function effectivePlanCode(
       JOIN commercial_plans p ON p.code='premium' AND p.enabled
       WHERE s.user_id=${userRef} AND (
         (s.status='active' AND s.renews_until>statement_timestamp())
-        OR (s.status='past_due' AND s.grace_since+interval '7 days'>statement_timestamp())
+        OR (s.status='past_due' AND s.grace_since+interval '72 hours'>statement_timestamp())
       )
     ),(
       SELECT 'premium' FROM commercial_demo_billing d
       JOIN commercial_plans p ON p.code='premium' AND p.enabled
       WHERE ${demoRef}::boolean AND d.user_id=${userRef} AND (
         (d.status='active' AND d.renews_until>statement_timestamp())
-        OR (d.status='past_due' AND d.grace_since+interval '7 days'>statement_timestamp())
+        OR (d.status='past_due' AND d.grace_since+interval '72 hours'>statement_timestamp())
       )
     ),'free')`;
 }

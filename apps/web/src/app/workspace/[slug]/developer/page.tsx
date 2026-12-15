@@ -12,6 +12,11 @@ export default async function DeveloperDashboard({
   const { slug } = await params;
   const base = `/workspace/${encodeURIComponent(slug)}/developer`;
   const sections = [
+    [
+      "Orientação por IA",
+      "Projetos, estudo, entrevistas e recrutamento.",
+      "guidance",
+    ],
     ["Recruitment", "Find openings and manage applications.", "recruitment"],
     ["Freelance", "Manage work projects, clients and tasks.", "freelance"],
     [
@@ -78,7 +83,11 @@ export default async function DeveloperDashboard({
         {sections.map(([title, description, path]) => (
           <Link
             className="rounded-xl border bg-card p-5 transition hover:border-primary"
-            href={`${base}/${path}`}
+            href={
+              path === "guidance"
+                ? "/subscription#orientacao"
+                : `${base}/${path}`
+            }
             key={path}
           >
             <h2 className="font-semibold">{title}</h2>

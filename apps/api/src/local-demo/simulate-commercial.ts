@@ -11,7 +11,7 @@ const scenarios = {
   'cancel-scheduled': ['active', 'month', 20, null, true],
   canceled: ['canceled', 'month', 0, null, false],
   grace: ['past_due', 'month', 0, 1, false],
-  'grace-expired': ['past_due', 'month', 0, 8, false],
+  'grace-expired': ['past_due', 'month', 0, 4, false],
   downgrade: ['free', 'month', 0, null, false],
   reactivated: ['active', 'month', 30, null, false],
 } as const;

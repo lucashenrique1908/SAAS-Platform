@@ -65,7 +65,7 @@ export class DeveloperIntegrationsService {
         updatedAt: true,
       },
     });
-    return (['github', 'linkedin', 'google_calendar'] as const).map(
+    return (['github', 'gitlab', 'linkedin', 'google_calendar'] as const).map(
       (provider) => {
         const connection = rows.find((row) => row.provider === provider);
         return {
@@ -104,7 +104,10 @@ export class DeveloperIntegrationsService {
     url.searchParams.set('client_id', clientId);
     url.searchParams.set('redirect_uri', redirectUri);
     url.searchParams.set('state', rawState);
-    if (provider === 'github') {
+    if (provider === 'gitlab') {
+      url.searchParams.set('response_type', 'code');
+      url.searchParams.set('scope', 'read_user');
+    } else if (provider === 'github') {
       url.searchParams.set('scope', 'read:user');
       url.searchParams.set('allow_signup', 'false');
     } else if (provider === 'google_calendar') {
@@ -180,6 +183,15 @@ export class DeveloperIntegrationsService {
         ? new Date(Date.now() + token.expires_in * 1000)
         : null;
     await this.dataSource.transaction(async (manager) => {
+      const membership = await manager.query<unknown[]>(
+        `SELECT 1 FROM organization_memberships m JOIN organizations o ON o.id=m.organization_id
+        JOIN organization_modules a ON a.organization_id=o.id AND a.key='developer'
+        WHERE m.user_id=$1 AND o.id=$2 AND o.is_active AND a.enabled
+        AND (m.role IN ('owner','admin') OR m.permissions ? 'developer:write') FOR SHARE OF m,o,a`,
+        [state.userId, state.organizationId],
+      );
+      if (!membership.length)
+        throw new NotFoundException('Authorization is no longer available.');
       const repository = manager.getRepository(DeveloperIntegration);
       let row = await repository.findOne({
         where: {
@@ -207,6 +219,40 @@ export class DeveloperIntegrationsService {
     return this.frontendResultUrl(organization.slug, provider, 'connected');
   }
 
+  async gitlabRepositories(organizationId: string, userId: string) {
+    const row = await this.findConnection(organizationId, userId, 'gitlab');
+    const identity = await this.fetchIdentity(
+      'gitlab',
+      await this.accessToken(row),
+    );
+    if (!/^\d+$/.test(identity.id) || identity.id !== row.providerAccountId)
+      throw new ServiceUnavailableException();
+    const response = await fetch(
+      'https://gitlab.com/api/v4/users/' +
+        identity.id +
+        '/projects?visibility=public&per_page=100&order_by=updated_at',
+      { redirect: 'error', signal: AbortSignal.timeout(10000) },
+    );
+    if (!response.ok)
+      throw new ServiceUnavailableException('GitLab projects unavailable.');
+    const payload: unknown = await response.json();
+    if (!Array.isArray(payload)) throw new ServiceUnavailableException();
+    return payload.flatMap((item: Record<string, unknown>) =>
+      item?.visibility === 'public' &&
+      typeof item.path_with_namespace === 'string' &&
+      typeof item.web_url === 'string' &&
+      item.web_url.startsWith('https://gitlab.com/')
+        ? [
+            {
+              fullName: item.path_with_namespace,
+              url: item.web_url,
+              name: typeof item.name === 'string' ? item.name : null,
+            },
+          ]
+        : [],
+    );
+  }
+
   async githubRepositories(organizationId: string, userId: string) {
     const connection = await this.findConnection(
       organizationId,
@@ -222,6 +268,7 @@ export class DeveloperIntegrationsService {
           accept: 'application/vnd.github+json',
           'x-github-api-version': '2022-11-28',
         },
+        redirect: 'error',
         signal: AbortSignal.timeout(10_000),
       },
     );
@@ -271,6 +318,46 @@ export class DeveloperIntegrationsService {
           updatedAt: updated_at,
         }),
       );
+  }
+
+  async syncPublicProject(
+    org: string,
+    user: string,
+    provider: 'github' | 'gitlab',
+    project: string,
+  ) {
+    const [target] = await this.dataSource.query<
+      { url: string; connection: string }[]
+    >(
+      `SELECT p.repository_url AS url,c.id AS connection FROM developer_projects p
+    JOIN developer_profiles d ON d.id=p.profile_id
+    JOIN developer_integrations c ON c.organization_id=d.organization_id AND c.user_id=d.user_id AND c.provider=$4
+    WHERE d.organization_id=$1 AND d.user_id=$2 AND p.id=$3`,
+      [org, user, project, provider],
+    );
+    if (!target?.url) throw new NotFoundException();
+    const name =
+      provider === 'github'
+        ? (await this.githubRepositories(org, user)).find(
+            (r) => r.repositoryUrl === target.url,
+          )?.name
+        : (await this.gitlabRepositories(org, user)).find(
+            (r) => r.url === target.url,
+          )?.name;
+    if (!name?.trim() || name.length > 180) throw new NotFoundException();
+    const [result] = await this.dataSource.query<
+      { id: string; name: string }[]
+    >(
+      `UPDATE developer_projects p SET name=$4,updated_at=now()
+    FROM developer_profiles d JOIN developer_integrations c ON c.organization_id=d.organization_id AND c.user_id=d.user_id
+    JOIN organization_memberships m ON m.organization_id=d.organization_id AND m.user_id=d.user_id
+    JOIN organization_modules a ON a.organization_id=d.organization_id AND a.key='developer' AND a.enabled
+    WHERE p.profile_id=d.id AND d.organization_id=$1 AND d.user_id=$2 AND p.id=$3 AND p.repository_url=$5
+    AND c.id=$6 AND (m.role IN ('owner','admin') OR m.permissions ? 'developer:write') RETURNING p.id,p.name`,
+      [org, user, project, name, target.url, target.connection],
+    );
+    if (!result) throw new NotFoundException();
+    return result;
   }
 
   async importGithubRepository(
@@ -334,6 +421,7 @@ export class DeveloperIntegrationsService {
     url.searchParams.set('orderBy', 'startTime');
     const response = await fetch(url, {
       headers: { authorization: `Bearer ${token}` },
+      redirect: 'error',
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok)
@@ -412,6 +500,7 @@ export class DeveloperIntegrationsService {
           start: { dateTime: input.start, timeZone },
           end: { dateTime: input.end, timeZone },
         }),
+        redirect: 'error',
         signal: AbortSignal.timeout(10_000),
       },
     );
@@ -457,6 +546,7 @@ export class DeveloperIntegrationsService {
           summary: input.summary.trim(),
           description: input.description,
         }),
+        redirect: 'error',
         signal: AbortSignal.timeout(10_000),
       },
     );
@@ -485,6 +575,7 @@ export class DeveloperIntegrationsService {
       {
         method: 'DELETE',
         headers: { authorization: `Bearer ${token}` },
+        redirect: 'error',
         signal: AbortSignal.timeout(10_000),
       },
     );
@@ -581,6 +672,9 @@ export class DeveloperIntegrationsService {
         this.clientSecretKey(row.provider),
       ),
       grant_type: 'refresh_token',
+      ...(row.provider === 'gitlab'
+        ? { redirect_uri: this.callbackUri('gitlab') }
+        : {}),
       refresh_token: refreshToken,
     });
     let payload: Record<string, unknown>;
@@ -593,6 +687,7 @@ export class DeveloperIntegrationsService {
             'content-type': 'application/x-www-form-urlencoded',
           },
           body,
+          redirect: 'error',
           signal: AbortSignal.timeout(10_000),
         }),
       );
@@ -606,6 +701,7 @@ export class DeveloperIntegrationsService {
         'The integration token could not be refreshed. Reconnect the provider.',
       );
     }
+    const previousCiphertext = row.accessTokenEncrypted;
     row.accessTokenEncrypted = encryptDeveloperToken(payload.access_token, key);
     if (typeof payload.refresh_token === 'string') {
       row.refreshTokenEncrypted = encryptDeveloperToken(
@@ -618,7 +714,20 @@ export class DeveloperIntegrationsService {
     }
     if (typeof payload.scope === 'string')
       row.scopes = payload.scope.split(/[ ,]+/).filter(Boolean);
-    await this.integrations.save(row);
+    // A concurrent disconnect or reauthorization must win over a late refresh.
+    const updated = await this.integrations.update(
+      { id: row.id, accessTokenEncrypted: previousCiphertext },
+      {
+        accessTokenEncrypted: row.accessTokenEncrypted,
+        refreshTokenEncrypted: row.refreshTokenEncrypted,
+        accessExpiresAt: row.accessExpiresAt,
+        scopes: row.scopes,
+      },
+    );
+    if (updated.affected !== 1)
+      throw new ServiceUnavailableException(
+        'Connection changed. Retry with the current authorization.',
+      );
     return payload.access_token;
   }
 
@@ -647,6 +756,7 @@ export class DeveloperIntegrationsService {
         this.clientSecretKey(provider),
       ),
       code,
+      ...(provider === 'gitlab' ? { grant_type: 'authorization_code' } : {}),
       redirect_uri: this.callbackUri(provider),
     });
     const response = await fetch(this.tokenEndpoint(provider), {
@@ -656,6 +766,7 @@ export class DeveloperIntegrationsService {
         'content-type': 'application/x-www-form-urlencoded',
       },
       body,
+      redirect: 'error',
       signal: AbortSignal.timeout(10_000),
     });
     const payload = await this.consumeJson(response);
@@ -671,20 +782,27 @@ export class DeveloperIntegrationsService {
     token: string,
   ): Promise<ProviderIdentity> {
     const endpoint =
-      provider === 'github'
-        ? 'https://api.github.com/user'
-        : provider === 'linkedin'
-          ? 'https://api.linkedin.com/v2/userinfo'
-          : 'https://openidconnect.googleapis.com/v1/userinfo';
+      provider === 'gitlab'
+        ? 'https://gitlab.com/api/v4/user'
+        : provider === 'github'
+          ? 'https://api.github.com/user'
+          : provider === 'linkedin'
+            ? 'https://api.linkedin.com/v2/userinfo'
+            : 'https://openidconnect.googleapis.com/v1/userinfo';
     const headers: Record<string, string> = {
       authorization: `Bearer ${token}`,
       accept: 'application/json',
     };
     if (provider === 'github') headers['x-github-api-version'] = '2022-11-28';
     const payload = await this.consumeJson(
-      await fetch(endpoint, { headers, signal: AbortSignal.timeout(10_000) }),
+      await fetch(endpoint, {
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      }),
     );
-    const id = provider === 'github' ? payload.id : payload.sub;
+    const id =
+      provider === 'github' || provider === 'gitlab' ? payload.id : payload.sub;
     if (typeof id !== 'string' && typeof id !== 'number')
       throw new ServiceUnavailableException(
         'The provider identity is invalid.',
@@ -708,11 +826,25 @@ export class DeveloperIntegrationsService {
   ) {
     try {
       const token = await this.accessToken(row);
-      if (provider === 'google_calendar') {
+      if (provider === 'gitlab') {
+        await fetch('https://gitlab.com/oauth/revoke', {
+          method: 'POST',
+          redirect: 'error',
+          body: new URLSearchParams({
+            token,
+            client_id: this.config.getOrThrow<string>('GITLAB_CLIENT_ID'),
+            client_secret: this.config.getOrThrow<string>(
+              'GITLAB_CLIENT_SECRET',
+            ),
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+      } else if (provider === 'google_calendar') {
         await fetch('https://oauth2.googleapis.com/revoke', {
           method: 'POST',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ token }),
+          redirect: 'error',
           signal: AbortSignal.timeout(5_000),
         });
       } else if (
@@ -730,6 +862,7 @@ export class DeveloperIntegrationsService {
               'content-type': 'application/json',
             },
             body: JSON.stringify({ access_token: token }),
+            redirect: 'error',
             signal: AbortSignal.timeout(5_000),
           },
         );
@@ -750,6 +883,7 @@ export class DeveloperIntegrationsService {
   }
 
   private clientIdKey(provider: DeveloperIntegrationProvider) {
+    if (provider === 'gitlab') return 'GITLAB_CLIENT_ID';
     return provider === 'github'
       ? 'GITHUB_CLIENT_ID'
       : provider === 'google_calendar'
@@ -758,6 +892,7 @@ export class DeveloperIntegrationsService {
   }
 
   private clientSecretKey(provider: DeveloperIntegrationProvider) {
+    if (provider === 'gitlab') return 'GITLAB_CLIENT_SECRET';
     return provider === 'github'
       ? 'GITHUB_CLIENT_SECRET'
       : provider === 'google_calendar'
@@ -766,6 +901,7 @@ export class DeveloperIntegrationsService {
   }
 
   private authorizationEndpoint(provider: DeveloperIntegrationProvider) {
+    if (provider === 'gitlab') return 'https://gitlab.com/oauth/authorize';
     return provider === 'github'
       ? 'https://github.com/login/oauth/authorize'
       : provider === 'google_calendar'
@@ -774,6 +910,7 @@ export class DeveloperIntegrationsService {
   }
 
   private tokenEndpoint(provider: DeveloperIntegrationProvider) {
+    if (provider === 'gitlab') return 'https://gitlab.com/oauth/token';
     return provider === 'github'
       ? 'https://github.com/login/oauth/access_token'
       : provider === 'google_calendar'
@@ -798,6 +935,7 @@ export class DeveloperIntegrationsService {
   }
 
   private scopesFor(provider: DeveloperIntegrationProvider) {
+    if (provider === 'gitlab') return ['read_user'];
     return provider === 'github'
       ? ['read:user']
       : provider === 'google_calendar'

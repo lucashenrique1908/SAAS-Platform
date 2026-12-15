@@ -9,6 +9,8 @@
 
 ## Fornecedores
 
+Na Sprint 16 definir o plano empresarial distinto dos individuais, com referência de 49,90 € mensais, nome, faixas de funcionários e utilizadores, capacidade, preços adicionais, benefícios e permissões por decidir. Separar planos de papéis. Definir regras e responsabilidades da divisão entre estabelecimento e profissional. Manter integração entre módulos, UX, CSS, animações e consistência visual nesse ciclo. As correções de segurança da Sprint 15 continuam a bloquear o seu encerramento.
+
 O portal de freelance usa um link revogável. A futura integração de comunicações deve preservar a revogação e a expiração e manter URLs de acesso fora de logs de envio e monitorização.
 
 Avaliar as opções, custos, substituição, operação e requisitos técnicos do inventário. [Preparação de fornecedores](SAAS_EXTERNAL_PROVIDERS_READINESS.md)

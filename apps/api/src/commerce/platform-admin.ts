@@ -18,6 +18,7 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import {
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsIn,
@@ -160,10 +161,41 @@ class AccountState extends AdminAction {
   active!: boolean;
 }
 
+class MethodCandidates {
+  @Matches(/^[A-Z]{2}$/) country!: string;
+  @IsArray()
+  @ArrayUnique()
+  @IsIn(['card', 'apple_pay', 'google_pay', 'mb_way', 'multibanco'], {
+    each: true,
+  })
+  methods!: string[];
+}
 @Controller('super-admin')
 @UseGuards(PlatformAdminGuard, LocalPlatformAdminGuard, PlatformMfaGuard)
 export class PlatformAdminController {
   constructor(private readonly data: DataSource) {}
+  @Get('payment-methods')
+  methods() {
+    return this.data.query(
+      'SELECT country,methods,changed_at FROM payment_method_candidates ORDER BY country',
+    );
+  }
+  @Post('payment-methods')
+  async configure(
+    @Req() req: AuthenticatedRequest,
+    @Body() input: MethodCandidates,
+  ) {
+    if (
+      input.country !== 'PT' &&
+      input.methods.some((m) => ['mb_way', 'multibanco'].includes(m))
+    )
+      throw new BadRequestException();
+    await this.data.query(
+      'INSERT INTO payment_method_candidates(country,methods,changed_by) VALUES($1,$2,$3) ON CONFLICT(country) DO UPDATE SET methods=excluded.methods,changed_by=excluded.changed_by,changed_at=now()',
+      [input.country, input.methods, req.authUser!.id],
+    );
+    return { configured: true, activated: false };
+  }
 
   @Get()
   async dashboard(@Query('weeks') weeks?: string) {
@@ -201,7 +233,7 @@ export class PlatformAdminController {
         SELECT 'state',state,count(*)::int FROM (
           SELECT CASE WHEN NOT is_active THEN 'suspended' WHEN email_verified_at IS NULL THEN 'unverified'
             WHEN coalesce(stripe_status,demo_status)='past_due' AND plan='premium'
-              AND coalesce(stripe_grace,demo_grace)+interval '7 days'>statement_timestamp() THEN 'grace'
+              AND coalesce(stripe_grace,demo_grace)+interval '72 hours'>statement_timestamp() THEN 'grace'
             WHEN plan='free' THEN 'free'
             WHEN coalesce(stripe_status,demo_status)='active' AND coalesce(stripe_renewal,demo_renewal)>statement_timestamp() AND plan='premium' THEN 'active'
             ELSE 'granted' END AS state FROM effective
@@ -521,7 +553,7 @@ export class PlatformAdminController {
       `WITH subscriptions AS (
         SELECT 'stripe:'||s.user_id AS id,u.email,'premium' AS plan,'stripe' AS source,s.status,
           s.interval AS period,s.recurring_cents AS "amountCents",s.renews_until AS "renewsUntil",
-          s.cancel_scheduled AS "cancelScheduled",s.grace_since+interval '7 days' AS "graceUntil",
+          s.cancel_scheduled AS "cancelScheduled",s.grace_since+interval '72 hours' AS "graceUntil",
           s.customer_id AS "stripeCustomer",s.subscription_id AS "stripeSubscription",s.updated_at AS "changedAt",u.id AS "accountId"
           FROM commercial_stripe_accounts s JOIN users u ON u.id=s.user_id
         UNION ALL
@@ -533,9 +565,9 @@ export class PlatformAdminController {
         UNION ALL
         SELECT 'demo:'||d.user_id,u.email,
           CASE WHEN (d.status='active' AND d.renews_until>statement_timestamp()) OR
-            (d.status='past_due' AND d.grace_since+interval '7 days'>statement_timestamp()) THEN 'premium' ELSE 'free' END,
+            (d.status='past_due' AND d.grace_since+interval '72 hours'>statement_timestamp()) THEN 'premium' ELSE 'free' END,
           'simulation',d.status,d.period,NULL,d.renews_until,d.cancel_scheduled,
-          d.grace_since+interval '7 days',NULL,NULL,d.renews_until,u.id
+          d.grace_since+interval '72 hours',NULL,NULL,d.renews_until,u.id
           FROM commercial_demo_billing d JOIN users u ON u.id=d.user_id WHERE $1::boolean
       ) SELECT * FROM subscriptions WHERE strpos(lower(email),lower($2))>0
         AND ($3::text IS NULL OR source=$3) AND ($4::text IS NULL OR status=$4)
@@ -562,14 +594,14 @@ export class PlatformAdminController {
       this.data.query(
         `SELECT 'premium' AS plan,status,interval AS period,recurring_cents AS "amountCents",renews_until AS "renewsUntil",
           cancel_scheduled AS "cancelScheduled",grace_since AS "graceSince",updated_at AS "changedAt",
-          grace_since+interval '7 days' AS "graceUntil",customer_id AS "stripeCustomer",
+          grace_since+interval '72 hours' AS "graceUntil",customer_id AS "stripeCustomer",
           subscription_id AS "stripeSubscription"
         FROM commercial_stripe_accounts WHERE user_id=$1`,
         [accountId],
       ),
       this.data.query(
         `SELECT status,period,renews_until AS "renewsUntil",cancel_scheduled AS "cancelScheduled",
-          grace_since AS "graceSince",grace_since+interval '7 days' AS "graceUntil"
+          grace_since AS "graceSince",grace_since+interval '72 hours' AS "graceUntil"
         FROM commercial_demo_billing WHERE user_id=$1 AND $2::boolean`,
         [accountId, isCommercialDemo()],
       ),

@@ -80,7 +80,7 @@ export class StripeBillingController {
     if (isCommercialDemo()) {
       const [account] = await this.data.query(
         `SELECT scenario,status,period AS interval,renews_until AS "renewsUntil",
-          grace_since+interval '7 days' AS "graceUntil",cancel_scheduled AS "cancelScheduled"
+          grace_since+interval '72 hours' AS "graceUntil",cancel_scheduled AS "cancelScheduled"
          FROM commercial_demo_billing WHERE user_id=$1`,
         [req.authUser!.id],
       );
@@ -89,7 +89,7 @@ export class StripeBillingController {
     const [account] = await this.data.query(
       `
       SELECT status,interval,renews_until AS "renewsUntil",
-        grace_since+interval '7 days' AS "graceUntil",cancel_scheduled AS "cancelScheduled"
+        grace_since+interval '72 hours' AS "graceUntil",cancel_scheduled AS "cancelScheduled"
       FROM commercial_stripe_accounts WHERE user_id=$1
     `,
       [req.authUser!.id],
@@ -97,6 +97,106 @@ export class StripeBillingController {
     return { configured: Boolean(stripeConfig()), account: account ?? null };
   }
 
+  @Post('cancel-at-period-end')
+  async cancelAtPeriodEnd(@Req() req: AuthenticatedRequest) {
+    const { stripe } = requireStripe();
+    return this.data.transaction(async (manager) => {
+      const [account] = await manager.query<BillingAccount[]>(
+        accountQuery + ' FOR UPDATE',
+        [req.authUser!.id],
+      );
+      if (!account?.subscriptionId) throw new ConflictException();
+      const current = await stripe.subscriptions.retrieve(
+        account.subscriptionId,
+      );
+      if (
+        current.livemode ||
+        externalCustomerId(current.customer) !== account.customerId ||
+        !['active', 'trialing', 'past_due'].includes(current.status)
+      )
+        throw new ConflictException();
+      if (!current.cancel_at_period_end)
+        await stripe.subscriptions.update(
+          current.id,
+          { cancel_at_period_end: true },
+          {
+            idempotencyKey:
+              'cancel-end-' +
+              current.id +
+              '-' +
+              current.items.data[0]?.current_period_end,
+          },
+        );
+      return { awaitingWebhook: true };
+    });
+  }
+
+  @Post('change-period')
+  async changePeriod(
+    @Req() req: AuthenticatedRequest,
+    @Body() input: CheckoutInput,
+  ) {
+    const { stripe, prices } = requireStripe();
+    return this.data.transaction(async (manager) => {
+      const [account] = await manager.query<BillingAccount[]>(
+        accountQuery + ' FOR UPDATE',
+        [req.authUser!.id],
+      );
+      if (!account?.subscriptionId || account.status !== 'active')
+        throw new ConflictException('Active subscription required.');
+      const sub = await stripe.subscriptions.retrieve(account.subscriptionId);
+      const item = sub.items.data[0];
+      if (
+        sub.livemode ||
+        sub.status !== 'active' ||
+        externalCustomerId(sub.customer) !== account.customerId ||
+        sub.cancel_at_period_end ||
+        sub.pending_update ||
+        sub.items.data.length !== 1 ||
+        !item ||
+        item.quantity !== 1
+      )
+        throw new ConflictException();
+      const [version] = await manager.query<
+        { amount_cents: number; stripe_price_id: string | null }[]
+      >(
+        "SELECT v.amount_cents,v.stripe_price_id FROM commercial_price_versions v JOIN commercial_plans p ON p.code=v.plan_code WHERE p.enabled AND p.is_public AND v.plan_code='premium' AND v.period=$1 ORDER BY v.id DESC LIMIT 1",
+        [input.period],
+      );
+      if (!version || item.price.recurring?.interval === input.period)
+        throw new ConflictException();
+      const price = await stripe.prices.retrieve(
+        version.stripe_price_id ?? prices[input.period],
+      );
+      if (
+        price.livemode ||
+        !price.active ||
+        price.currency !== 'eur' ||
+        price.unit_amount !== version.amount_cents ||
+        price.recurring?.interval !== input.period ||
+        price.recurring.interval_count !== 1
+      )
+        throw new ServiceUnavailableException();
+      await stripe.subscriptions.update(
+        sub.id,
+        {
+          items: [{ id: item.id, price: price.id, quantity: 1 }],
+          proration_behavior: 'always_invoice',
+          payment_behavior: 'pending_if_incomplete',
+        },
+        {
+          idempotencyKey: [
+            'period',
+            sub.id,
+            item.current_period_start,
+            item.price.id,
+            price.id,
+          ].join('-'),
+        },
+      );
+      return { awaitingWebhook: true };
+    });
+  }
   @Post('checkout')
   async checkout(
     @Req() req: AuthenticatedRequest,
@@ -369,7 +469,8 @@ export async function applyStripeEvent(
       `
         UPDATE commercial_stripe_accounts SET subscription_id=$2,status=$3,interval=$4,renews_until=$5,
           cancel_scheduled=$6,recurring_cents=$7,grace_since=CASE
-            WHEN $3='past_due' AND status IN ('active','past_due') THEN coalesce(grace_since,statement_timestamp())
+            WHEN $3='past_due' AND status='active' THEN statement_timestamp()
+            WHEN $3='past_due' AND status='past_due' THEN grace_since
             WHEN $3='active' THEN NULL ELSE grace_since END,updated_at=now()
         WHERE customer_id=$1
       `,
@@ -383,6 +484,15 @@ export async function applyStripeEvent(
         period ? (item?.price.unit_amount ?? null) : null,
       ],
     );
+    if (status === 'past_due' && account.status === 'active') {
+      await manager.query(
+        `INSERT INTO account_mail(user_id,kind,reference)
+      SELECT user_id,'renewal',extract(epoch FROM grace_since)::text
+      FROM commercial_stripe_accounts WHERE customer_id=$1 AND grace_since IS NOT NULL
+      ON CONFLICT DO NOTHING`,
+        [customer],
+      );
+    }
     return { received: true };
   });
 }

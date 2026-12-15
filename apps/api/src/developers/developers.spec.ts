@@ -483,6 +483,8 @@ describe('developer OAuth integration safety', () => {
   const getConfigValue = (key: string) =>
     ({
       GITHUB_CLIENT_ID: 'github-client-id',
+      GITLAB_CLIENT_ID: 'gitlab-fixture',
+      GITLAB_CLIENT_SECRET: 'fixture',
       GITHUB_CLIENT_SECRET: 'github-client-secret',
       API_PUBLIC_BASE_URL: 'https://api.example.test',
       FRONTEND_BASE_URL: 'https://app.example.test',
@@ -497,6 +499,31 @@ describe('developer OAuth integration safety', () => {
     },
   };
 
+  it('requests GitLab identity without repository scopes', async () => {
+    const states = {
+      delete: vi.fn(),
+      create: vi.fn((value) => value),
+      save: vi.fn(),
+    };
+    const service = new DeveloperIntegrationsService(
+      config as never,
+      {} as never,
+      {} as never,
+      states as never,
+      {} as never,
+    );
+    const { authorizationUrl } = await service.startOAuth(
+      'gitlab',
+      'org-a',
+      'user-a',
+    );
+    const url = new URL(authorizationUrl);
+    expect(url.origin).toBe('https://gitlab.com');
+    expect(url.searchParams.get('scope')).toBe('read_user');
+    expect(url.searchParams.get('redirect_uri')).toBe(
+      'https://api.example.test/integrations/oauth/gitlab/callback',
+    );
+  });
   it('creates a one-time OAuth state and requests only GitHub identity scope', async () => {
     const states = {
       delete: vi.fn(),

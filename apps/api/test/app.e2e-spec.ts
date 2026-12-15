@@ -1,3 +1,10 @@
+import { ModulesContainer, Reflector } from '@nestjs/core';
+import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host';
+import { GUARDS_METADATA, METHOD_METADATA } from '@nestjs/common/constants';
+import { SessionAuthGuard } from '../src/auth/guards/session-auth.guard.js';
+import { OrganizationAccessGuard } from '../src/auth/guards/organization-access.guard.js';
+import { PlatformAdminGuard } from '../src/auth/guards/platform-admin.guard.js';
+import * as argon2 from 'argon2';
 import { totpCode } from '../src/commerce/platform-mfa-crypto.js';
 import { ShareWorkspaceContacts1765700000000 } from '../src/database/migrations/1765700000000-ShareWorkspaceContacts.js';
 import { ExposePublicBookingAppointmentStates1765680000000 } from '../src/database/migrations/1765680000000-ExposePublicBookingAppointmentStates.js';
@@ -30,6 +37,7 @@ import { BarberNotificationWorker } from '../src/barber/barber-notification-work
 import { ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
+import { drain, enqueue } from '../src/notifications/verification-retry.js';
 import { resolve } from 'node:path';
 import { config as loadEnv } from 'dotenv';
 import cookieParser from 'cookie-parser';
@@ -43,6 +51,8 @@ import { OrganizationMembership } from './../src/organizations/organization-memb
 import { PreserveBarberAppointmentHistory1763900000000 } from '../src/database/migrations/1763900000000-PreserveBarberAppointmentHistory.js';
 
 import { validatePostgresEnvironment } from '../src/config/env.validation.js';
+
+import { localScanner } from '../src/documents/clamd.js';
 
 const testDatabase = {
   type: 'postgres',
@@ -79,7 +89,8 @@ async function verifyTestDatabase() {
     const probe = new DataSource({
       ...testDatabase,
       password: config.POSTGRES_PASSWORD,
-      connectTimeoutMS: 5_000,
+      // Cold Docker Desktop connections can exceed five seconds on this runner.
+      connectTimeoutMS: 20_000,
       extra: {
         options: '-c default_transaction_read_only=on',
         query_timeout: 5_000,
@@ -195,13 +206,34 @@ describe('Authentication and authorization (e2e)', () => {
       ),
     ).toEqual([{ db: 'saas_auth_test', usr: 'saas_test' }]);
     traceE2ESetup('test datasource identity confirmed and migrations starting');
+  }, 120_000); // Nest compilation alone took 56 s on cold Docker Desktop.
+
+  beforeAll(async () => {
     await dataSource.runMigrations();
     traceE2ESetup(
       'migrations completed and application initialization starting',
     );
     await app.init();
+    // Keep one loopback listener for Supertest. app.close() owns teardown.
+    await app.listen(0, '127.0.0.1');
+    // Warm every slot before the five concurrent workspace requests.
+    const runners = Array.from({ length: 5 }, () =>
+      dataSource.createQueryRunner(),
+    );
+    try {
+      for (const runner of runners) {
+        await runner.connect();
+        expect(
+          await runner.query(
+            'SELECT current_database() AS db,current_user AS usr',
+          ),
+        ).toEqual([{ db: 'saas_auth_test', usr: 'saas_test' }]);
+      }
+    } finally {
+      await Promise.all(runners.map((runner) => runner.release()));
+    }
     traceE2ESetup('application initialized');
-  });
+  }, 300_000); // A clean Docker database runs the entire migration chain once.
 
   beforeEach(async () => {
     shouldFailEmailDelivery = false;
@@ -218,6 +250,7 @@ describe('Authentication and authorization (e2e)', () => {
 
   afterAll(async () => {
     await app?.close();
+    if (dataSource) expect(dataSource.isInitialized).toBe(false);
     vi.unstubAllEnvs();
   });
 
@@ -248,10 +281,17 @@ describe('Authentication and authorization (e2e)', () => {
     email: string,
     plan: 'free' | 'premium' = 'free',
   ) {
-    await register(email);
-    const token = deliveredTokens.verification.at(-1);
-    expect(token).toBeDefined();
-    await verify(token!);
+    // Seed only synthetic, already verified fixtures. Registration, recovery
+    // and verification tests exercise the production hashing policy separately.
+    const hash = await argon2.hash(validPassword, {
+      type: argon2.argon2id,
+      memoryCost: 4096,
+      parallelism: 1,
+    });
+    await dataSource.query(
+      'INSERT INTO users(email,password_hash,email_verified_at) VALUES($1,$2,now())',
+      [email.toLowerCase(), hash],
+    );
     const agent = request.agent(app.getHttpServer());
     const login = await withCsrf(agent.post('/auth/login')).send({
       email,
@@ -270,6 +310,370 @@ describe('Authentication and authorization (e2e)', () => {
       .expect(201);
     return agent;
   }
+
+  it('checks authentication and foreign membership for every registered controller operation', async () => {
+    const reflector = new Reflector();
+    const session = new SessionAuthGuard(reflector, {} as never);
+    const membership = vi.fn().mockResolvedValue(null);
+    const org = new OrganizationAccessGuard(
+      reflector,
+      { findOne: membership } as never,
+      { findOne: vi.fn().mockResolvedValue({ id: 'target' }) } as never,
+    );
+    const admin = new PlatformAdminGuard();
+    const checked = new Set<string>();
+    for (const module of app.get(ModulesContainer).values()) {
+      for (const wrapper of module.controllers.values()) {
+        const ctor = wrapper.metatype as
+          import('@nestjs/common').Type<object> | undefined;
+        if (!ctor) continue;
+        for (const name of Object.getOwnPropertyNames(ctor.prototype)) {
+          const handler = Object.getOwnPropertyDescriptor(ctor.prototype, name)
+            ?.value as (() => unknown) | undefined;
+          if (!handler || !Reflect.hasMetadata(METHOD_METADATA, handler))
+            continue;
+          const op = ctor.name + '.' + name;
+          checked.add(op);
+          const ctx = new ExecutionContextHost(
+            [
+              {
+                cookies: {},
+                params: { slug: 'other' },
+                authUser: { id: 'actor', platformRole: 'none' },
+              },
+            ],
+            ctor,
+            handler,
+          );
+          const pub = reflector.getAllAndOverride<boolean>('isPublic', [
+            handler,
+            ctor,
+          ]);
+          if (pub) {
+            expect(await session.canActivate(ctx)).toBe(true);
+            continue;
+          }
+          await expect(session.canActivate(ctx), op).rejects.toMatchObject({
+            status: 401,
+          });
+          const guards = reflector.getAllAndMerge<unknown[]>(GUARDS_METADATA, [
+            handler,
+            ctor,
+          ]);
+          if (guards.includes(OrganizationAccessGuard)) {
+            await expect(org.canActivate(ctx), op).rejects.toMatchObject({
+              status: 404,
+            });
+            expect(membership).toHaveBeenLastCalledWith({
+              where: { userId: 'actor', organizationId: 'target' },
+            });
+          }
+          if (guards.includes(PlatformAdminGuard))
+            expect(() => admin.canActivate(ctx), op).toThrow();
+        }
+      }
+    }
+    expect(checked.size).toBe(342);
+  });
+
+  it('authenticates Twilio and Resend receipts and preserves delivery on late and duplicate events', async () => {
+    const url = 'https://example.test/communication/twilio',
+      key = randomBytes(32).toString('hex'),
+      sid = 'SM' + '1'.repeat(32),
+      account = 'AC' + '2'.repeat(32);
+    vi.stubEnv('TWILIO_STATUS_CALLBACK_URL', url);
+    vi.stubEnv('TWILIO_ACCOUNT_SID', account);
+    vi.stubEnv('TWILIO_AUTH_TOKEN', key);
+    vi.stubEnv(
+      'COMMUNICATION_RESEND_WEBHOOK_SECRET',
+      'whsec_' + webhookSigningKey.toString('base64'),
+    );
+    const server = request(app.getHttpServer());
+    const send = (state: string) =>
+      server
+        .post('/communication/twilio')
+        .type('form')
+        .set(
+          'x-twilio-signature',
+          createHmac('sha1', key)
+            .update(
+              url +
+                'AccountSid' +
+                account +
+                'MessageSid' +
+                sid +
+                'MessageStatus' +
+                state,
+            )
+            .digest('base64'),
+        )
+        .send({ AccountSid: account, MessageSid: sid, MessageStatus: state });
+    await server
+      .post('/communication/twilio')
+      .type('form')
+      .send({ AccountSid: account })
+      .expect(401);
+    for (const state of ['delivered', 'delivered', 'sent'])
+      await send(state).expect(204);
+    const now = String(Math.floor(Date.now() / 1000));
+    const json = JSON.stringify({
+      type: 'email.bounced',
+      data: { email_id: sid },
+    });
+    const sig = createHmac('sha256', webhookSigningKey)
+      .update('mail.' + now + '.' + json)
+      .digest('base64');
+    await server
+      .post('/communication/resend')
+      .type('json')
+      .send(json)
+      .expect(401);
+    await server
+      .post('/communication/resend')
+      .type('json')
+      .set('svix-id', 'mail')
+      .set('svix-timestamp', now)
+      .set('svix-signature', 'v1,' + sig)
+      .send(json)
+      .expect(204);
+    expect(
+      await dataSource.query(
+        'SELECT provider,state FROM provider_latest WHERE reference=$1 ORDER BY provider',
+        [sid],
+      ),
+    ).toEqual([
+      { provider: 'resend', state: 'bounced' },
+      { provider: 'twilio', state: 'delivered' },
+    ]);
+  });
+
+  it('recovers persisted verification across competing workers without replay', async () => {
+    const owner = await createVerifiedUser('retry-owner@example.test');
+    const profile = await owner.get('/auth/me').expect(200);
+    const membership = profile.body.memberships[0];
+    const org = String(membership.organizationId);
+    await withCsrf(
+      owner.patch('/organizations/' + membership.organizationSlug + '/modules'),
+    )
+      .send({ key: 'barber', enabled: true })
+      .expect(200);
+    await dataSource.query(
+      `INSERT INTO public_booking_pages(organization_id,module_key,enabled,min_lead_minutes,max_lead_days,service_ids,professional_ids,display_name,description,contact,logo_url,accent_color,confirmation_message)
+      VALUES($1,'barber',true,1,7,'{}','{}','Test','','','','#123456','') ON CONFLICT(organization_id,module_key) DO UPDATE SET enabled=true`,
+      [org],
+    );
+    await dataSource.query(
+      "INSERT INTO channel_preferences VALUES($1,'sms','platform',true) ON CONFLICT(organization_id,channel) DO UPDATE SET enabled=true,sender='platform'",
+      [org],
+    );
+    vi.stubEnv(
+      'PUBLIC_BOOKING_VERIFICATION_KEY',
+      randomBytes(32).toString('hex'),
+    );
+    const seed = async () => {
+      const id = randomUUID(),
+        flow = randomBytes(32).toString('hex');
+      await dataSource.query(
+        "INSERT INTO public_booking_verifications(organization_id,module_key,flow_hash,phone_digest,email_digest,phone_code_hash,email_code_hash,expires_at) VALUES($1,'barber',$2,$2,$2,$2,$2,now()+interval '5 minutes')",
+        [org, flow],
+      );
+      await dataSource.query(
+        "INSERT INTO provider_receipt(provider,reference,state,rank) VALUES('twilio',$1,'failed',6),('twilio',$1,'retry_temporary',0)",
+        [id],
+      );
+      await dataSource.query(
+        "INSERT INTO provider_dispatch(provider,reference,organization_id,channel) VALUES('twilio',$1,$2,'sms')",
+        [id, org],
+      );
+      const job = {
+        reference: id,
+        organization_id: org,
+        flow_hash: flow,
+        channel: 'sms' as const,
+        sender: 'platform',
+      };
+      const content = {
+        destination: '+351910000001',
+        code: '123456',
+        from: '+351910000002',
+      };
+      await enqueue(dataSource.manager, job, content);
+      await enqueue(dataSource.manager, job, content);
+      return id;
+    };
+    const send = vi.fn().mockResolvedValue(undefined);
+    const first = await seed();
+    await Promise.all([drain(dataSource, send), drain(dataSource, send)]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(
+      await dataSource.query(
+        'SELECT state,payload FROM verification_retry WHERE reference=$1',
+        [first],
+      ),
+    ).toEqual([{ state: 'accepted', payload: null }]);
+    const interrupted = await seed();
+    await dataSource.query(
+      "UPDATE verification_retry SET state='claimed',payload=NULL,updated_at=now()-interval '2 minutes' WHERE reference=$1",
+      [interrupted],
+    );
+    const expired = await seed();
+    await dataSource.query(
+      'UPDATE verification_retry SET expires_at=now() WHERE reference=$1',
+      [expired],
+    );
+    await seed();
+    await dataSource.query(
+      'UPDATE channel_preferences SET enabled=false WHERE organization_id=$1',
+      [org],
+    );
+    await drain(dataSource, send);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(
+      await dataSource.query(
+        'SELECT state FROM verification_retry WHERE organization_id=$1 AND payload IS NULL ORDER BY state',
+        [org],
+      ),
+    ).toEqual(
+      ['accepted', 'suppressed', 'suppressed', 'unconfirmed'].map((state) => ({
+        state,
+      })),
+    );
+  });
+
+  it('restricts financial, integration, privacy and administration operations to their principals', async () => {
+    const owner = await createVerifiedUser('scope-a@example.test');
+    const outsider = await createVerifiedUser('scope-b@example.test');
+    const profile = await owner.get('/auth/me').expect(200);
+    const membership = profile.body.memberships[0];
+    const prefix = '/organizations/' + membership.organizationSlug;
+    const otherProfile = await outsider.get('/auth/me').expect(200);
+    const otherPrefix =
+      '/organizations/' + otherProfile.body.memberships[0].organizationSlug;
+    const orderId = randomUUID();
+    await dataSource.query(
+      "INSERT INTO connect_orders(id,organization_id,appointment_id,account_id,gross,commission) VALUES($1,$2,$3,'fixture',500,10)",
+      [orderId, membership.organizationId, randomUUID()],
+    );
+    await dataSource.query(
+      "INSERT INTO connect_movements(order_id,kind,ref,amount) VALUES($1,'charge','fixture',500)",
+      [orderId],
+    );
+    const movements = '/connect/orders/' + orderId + '/movements';
+    await outsider.get(otherPrefix + movements).expect(200, []);
+    await outsider.get(otherPrefix + '/connect/orders').expect(200, []);
+    const ledger = await owner.get(prefix + movements).expect(200);
+    expect(ledger.body).toEqual([
+      expect.objectContaining({ kind: 'charge', amount: 500 }),
+    ]);
+    expect(
+      (await owner.get(prefix + '/connect/orders').expect(200)).body,
+    ).toContainEqual(expect.objectContaining({ id: orderId }));
+    await outsider
+      .get('/commerce/support/contexts')
+      .expect(200, { sources: [], history: [] });
+    await withCsrf(outsider.post('/commerce/support/context-guide'))
+      .send({
+        organization: membership.organizationId,
+        source: membership.organizationId,
+        purpose: 'recruitment',
+        skill: 'git',
+        level: 'beginner',
+        save: false,
+      })
+      .expect(404);
+    for (const suffix of [
+      '/channels',
+      '/connect',
+      '/connect/orders',
+      '/connect/simulator',
+      '/developer/integrations',
+      '/contacts/barber/history',
+      '/contacts/barber/export',
+    ]) {
+      await outsider.get(prefix + suffix).expect(404);
+    }
+    await withCsrf(outsider.post('/commerce/privacy/requests'))
+      .send({
+        kind: 'close_organization',
+        organizationId: membership.organizationId,
+      })
+      .expect(403);
+    await withCsrf(owner.post('/commerce/privacy/consent'))
+      .send({ purpose: 'sms', accepted: true })
+      .expect(201);
+    await withCsrf(owner.post('/commerce/privacy/requests'))
+      .send({ kind: 'access' })
+      .expect(201);
+    const mine = await owner.get('/commerce/privacy/export').expect(200);
+    const other = await outsider.get('/commerce/privacy/export').expect(200);
+    expect(mine.body.consents).toHaveLength(1);
+    expect(other.body.consents).toEqual([]);
+    expect(other.body.requests).toEqual([]);
+    expect(JSON.stringify(other.body)).not.toContain('scope-a@example.test');
+    for (const url of [
+      '/super-admin/payment-methods',
+      '/commerce/support/metrics',
+      '/commerce/support/incidents',
+      '/maintenance/overview',
+      '/commerce/support/queue',
+    ]) {
+      await owner.get(url).expect(403);
+    }
+    await dataSource.query(
+      "UPDATE organization_memberships SET role='member',permissions='[]' WHERE organization_id=$1",
+      [membership.organizationId],
+    );
+    for (const suffix of ['/channels', '/connect', '/connect/simulator']) {
+      await owner.get(prefix + suffix).expect(403);
+    }
+  });
+
+  it('checks scanner, duplicates, workspace isolation, replay and atomic undo of CSV clients', async () => {
+    const owner = await createVerifiedUser('import-owner@example.test');
+    const other = await createVerifiedUser('import-other@example.test');
+    const org = async (agent: typeof owner) => {
+      const { body } = await agent.get('/auth/me').expect(200);
+      const path = '/organizations/' + body.memberships[0].organizationSlug;
+      await withCsrf(agent.patch(path + '/modules'))
+        .send({ key: 'barber', enabled: true })
+        .expect(200);
+      return path + '/contacts/barber';
+    };
+    const base = await org(owner),
+      foreign = await org(other);
+    const csv = Buffer.from(
+      'name,email,phone\nAlice,alice@example.test,351123456789\nBob,bob@example.test,351999999999',
+    );
+    const upload = (agent: typeof owner, path: string) =>
+      withCsrf(agent.post(path)).attach('file', csv, 'clients.csv');
+    const scan = vi
+      .spyOn(localScanner, 'scan')
+      .mockResolvedValue('clean')
+      .mockResolvedValueOnce('unknown');
+    try {
+      await upload(owner, base + '/preview').expect(503);
+      const { body } = await upload(owner, base + '/preview').expect(201);
+      expect(body.quantity).toBe(2);
+      const suffix = '/' + body.id + '/confirm';
+      await upload(other, foreign + suffix).expect(404);
+      await upload(owner, base + suffix).expect(201);
+      await upload(owner, base + suffix).expect(404);
+      expect((await upload(owner, base + '/preview')).body.errors).toHaveLength(
+        2,
+      );
+      expect((await owner.get(base + '/export').expect(200)).text).toContain(
+        'Alice',
+      );
+      expect(
+        (await other.get(foreign + '/export').expect(200)).text,
+      ).not.toContain('Alice');
+      await withCsrf(other.post(foreign + '/' + body.id + '/undo')).expect(404);
+      await withCsrf(owner.post(base + '/' + body.id + '/undo')).expect(201);
+      expect((await owner.get(base + '/export')).text).not.toContain('Alice');
+    } finally {
+      scan.mockRestore();
+    }
+  });
 
   it('serializes competing Free barber professional creations', async () => {
     const owner = await createVerifiedUser('commercial-barber@example.test');
@@ -941,8 +1345,9 @@ describe('Authentication and authorization (e2e)', () => {
     const expected = await dataSource.query<
       { id: string; externalId: string }[]
     >(
-      `INSERT INTO external_project_events(project_id,external_id,kind,payload)
-        SELECT $1,'page-fixture-'||n,'student.enrolled','{}'::jsonb FROM generate_series(1,117) n
+      // Cross a decimal boundary regardless of the database identity sequence.
+      `INSERT INTO external_project_events(id,project_id,external_id,kind,payload) OVERRIDING SYSTEM VALUE
+        SELECT 999999999999999940::bigint+n,$1,'page-fixture-'||n,'student.enrolled','{}'::jsonb FROM generate_series(1,117) n
         RETURNING id::text,external_id AS "externalId"`,
       [projectIds[0]],
     );
@@ -975,6 +1380,11 @@ describe('Authentication and authorization (e2e)', () => {
           .expect(200)
       ).body as { id: string; externalId: string; createdAt: string }[];
     const first = await page(tokens[0]);
+    await external
+      .get(endpoint)
+      .query({ before: '9223372036854775808' })
+      .set('Authorization', tokens[0])
+      .expect(400);
     const second = await page(tokens[0], first.at(-1)?.id);
     const last = await page(tokens[0], second.at(-1)?.id);
     expect([first.length, second.length, last.length]).toEqual([50, 50, 17]);
@@ -1000,19 +1410,47 @@ describe('Authentication and authorization (e2e)', () => {
       .expect(400);
   });
 
+  it('isolates support tickets and rejects mass assignment', async () => {
+    const first = await createVerifiedUser('first-support@example.test');
+    const second = await createVerifiedUser('second-support@example.test');
+    const input = {
+      subject: 'Payment portal',
+      description: 'Where can I find invoices?',
+      category: 'billing',
+    };
+    await withCsrf(first.post('/commerce/support'))
+      .send({ ...input, status: 'resolved' })
+      .expect(400);
+    const created = await withCsrf(first.post('/commerce/support'))
+      .send(input)
+      .expect(201);
+    expect(
+      (await first.get('/commerce/support').expect(200)).body,
+    ).toContainEqual(expect.objectContaining({ id: created.body.id }));
+    expect((await second.get('/commerce/support').expect(200)).body).toEqual(
+      [],
+    );
+    await second.get('/commerce/support/queue').expect(403);
+    await withCsrf(
+      second.post('/commerce/support/' + created.body.id + '/replies'),
+    )
+      .send({ message: 'fake', status: 'resolved' })
+      .expect(403);
+  });
+
   it('resolves subscription grace without deleting account data and rejects forged Stripe events', async () => {
     const owner = await createVerifiedUser('billing-grace@example.test');
     const profile = await owner.get('/auth/me').expect(200);
     await dataSource.query(
       `INSERT INTO commercial_stripe_accounts(user_id,customer_id,status,grace_since)
-       VALUES($1,'cus_fixture','past_due',statement_timestamp()-interval '6 days')`,
+       VALUES($1,'cus_fixture','past_due',statement_timestamp()-interval '71 hours')`,
       [profile.body.id],
     );
     expect((await owner.get('/commerce/me').expect(200)).body.code).toBe(
       'premium',
     );
     await dataSource.query(
-      "UPDATE commercial_stripe_accounts SET grace_since=statement_timestamp()-interval '7 days 1 second' WHERE user_id=$1",
+      "UPDATE commercial_stripe_accounts SET grace_since=statement_timestamp()-interval '72 hours 1 second' WHERE user_id=$1",
       [profile.body.id],
     );
     expect((await owner.get('/commerce/me').expect(200)).body.code).toBe(
@@ -1122,7 +1560,7 @@ describe('Authentication and authorization (e2e)', () => {
     }
   });
 
-  it('isolates freelance projects and exposes only published deliveries through a revocable portal', async () => {
+  async function freelanceClients() {
     const owner = await createVerifiedUser(
       'freelance-owner@example.test',
       'premium',
@@ -1134,10 +1572,13 @@ describe('Authentication and authorization (e2e)', () => {
     const otherRoot = `/organizations/${String(otherData.body.memberships[0].organizationSlug)}`;
     const base = root + '/developer/work';
     const other = otherRoot + '/developer/work';
-    const visitor = request(app.getHttpServer());
     const client = await withCsrf(owner.post(base + '/clients'))
       .send({ name: 'Customer', notes: 'Internal only', archived: false })
       .expect(201);
+    return { owner, outsider, ownerData, otherData, root, base, other, client };
+  }
+  it('isolates freelance projects contact identities across modules', async () => {
+    const { owner, outsider, root, client } = await freelanceClients();
     await withCsrf(owner.patch(root + '/modules'))
       .send({ key: 'barber', enabled: true })
       .expect(200);
@@ -1198,6 +1639,10 @@ describe('Authentication and authorization (e2e)', () => {
       .expect(200);
     const restored = await owner.get(contacts).expect(200);
     expect(restored.body).toEqual(separate.body);
+  });
+  async function freelanceProject() {
+    const { owner, outsider, ownerData, otherData, root, base, other, client } =
+      await freelanceClients();
     const input = {
       name: 'Website',
       description: 'Private scope',
@@ -1243,6 +1688,11 @@ describe('Authentication and authorization (e2e)', () => {
     });
     await outsider.get(base + project + '/finance').expect(403);
     await outsider.get(base + '/clients').expect(403);
+    return { owner, outsider, ownerData, root, base, project, collaboratorId };
+  }
+  it('isolates freelance projects tasks, mentions and reports', async () => {
+    const { owner, outsider, ownerData, root, base, project, collaboratorId } =
+      await freelanceProject();
     const ownerId = String(ownerData.body.id);
     await withCsrf(owner.put(base + project + '/members/' + ownerId)).expect(
       200,
@@ -1327,6 +1777,9 @@ describe('Authentication and authorization (e2e)', () => {
     expect(projectReport.body.current.operationalReports.developer).toEqual(
       expect.objectContaining({ projectsCreated: 1, tasksCompleted: 2 }),
     );
+  });
+  it('isolates freelance projects quotes and reconciles partial payments', async () => {
+    const { owner, outsider, root, base, project } = await freelanceProject();
     const quote = await withCsrf(owner.post(base + project + '/commercial'))
       .send({
         kind: 'quote',
@@ -1415,9 +1868,65 @@ describe('Authentication and authorization (e2e)', () => {
         incoming: '6000',
       }),
     );
-    await withCsrf(owner.put(base + project + '/portal/finance/' + pendingId))
-      .send({ published: true })
-      .expect(200);
+  });
+
+  it('isolates freelance projects and exposes only published deliveries through a revocable portal', async () => {
+    const owner = await createVerifiedUser(
+      'portal-owner@example.test',
+      'premium',
+    );
+    const profile = await owner.get('/auth/me').expect(200);
+    const root =
+      '/organizations/' + String(profile.body.memberships[0].organizationSlug);
+    const base = root + '/developer/work';
+    const client = await withCsrf(owner.post(base + '/clients'))
+      .send({ name: 'Customer', notes: 'Internal only', archived: false })
+      .expect(201);
+    const created = await withCsrf(owner.post(base + '/projects'))
+      .send({
+        name: 'Website',
+        description: 'Private scope',
+        objective: 'Internal objective',
+        status: 'active',
+        progress: 35,
+        budgetCents: 50000,
+        clientId: String(client.body.id),
+      })
+      .expect(201);
+    const project = '/projects/' + String(created.body.id);
+    const visitor = request(app.getHttpServer());
+    const appearance = { position: 0, hidden: false, section: 'shared' };
+    const income = {
+      kind: 'INCOME',
+      category: 'Serviços',
+      date: '2026-12-05',
+      module: 'developer',
+    };
+    for (const status of ['SETTLED', 'PENDING']) {
+      const entry = await withCsrf(owner.post(root + '/finance/entries'))
+        .send({
+          ...income,
+          status,
+          amountCents: status === 'SETTLED' ? 1234 : 10000,
+          requestKey: randomUUID(),
+        })
+        .expect(201);
+      const id = String(entry.body.id);
+      await withCsrf(owner.put(base + project + '/finance/' + id)).expect(200);
+      if (status === 'SETTLED') continue;
+      await withCsrf(
+        owner.post(base + project + '/finance/' + id + '/payments'),
+      )
+        .send({
+          amountCents: 4000,
+          date: income.date,
+          requestKey: randomUUID(),
+        })
+        .expect(201);
+      await withCsrf(owner.put(base + project + '/portal/finance/' + id))
+        .send({ published: true })
+        .expect(200);
+    }
     await withCsrf(owner.post(base + project + '/deliveries'))
       .send({ title: 'Draft', published: false })
       .expect(201);
@@ -1484,11 +1993,23 @@ describe('Authentication and authorization (e2e)', () => {
     await withCsrf(visitor.post(portal + '/messages'))
       .send({ body: 'Client message' })
       .expect(201);
+    await withCsrf(owner.post(base + project + '/portal/documents'))
+      .attach('file', Buffer.from('MZ'), 'fake.pdf')
+      .expect(400);
+    const scan = vi
+      .spyOn(localScanner, 'scan')
+      .mockResolvedValueOnce('unknown')
+      .mockResolvedValueOnce('clean');
+    const pdf = Buffer.from('%PDF-1.7\n%%EOF');
+    await withCsrf(owner.post(base + project + '/portal/documents'))
+      .attach('file', pdf, 'unverified.pdf')
+      .expect(503);
     const uploaded = await withCsrf(
       owner.post(base + project + '/portal/documents'),
     )
-      .attach('file', Buffer.from('%PDF-1.7\n'), 'delivery.pdf')
+      .attach('file', pdf, 'delivery.pdf')
       .expect(201);
+    scan.mockRestore();
     const document = '/documents/' + String(uploaded.body.id);
     await visitor.get(portal + document).expect(404);
     await withCsrf(owner.put(base + project + '/portal' + document))

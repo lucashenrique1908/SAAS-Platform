@@ -110,6 +110,7 @@ export class OrganizationsController {
 
   @Patch(':slug')
   @UseGuards(OrganizationAccessGuard)
+  @RequireOrganizationRoles('owner', 'admin')
   update(
     @Req() request: AuthenticatedRequest,
     @Param('slug') slug: string,
@@ -120,6 +121,7 @@ export class OrganizationsController {
 
   @Patch(':slug/deactivate')
   @UseGuards(OrganizationAccessGuard)
+  @RequireOrganizationRoles('owner')
   deactivate(
     @Req() request: AuthenticatedRequest,
     @Param('slug') slug: string,

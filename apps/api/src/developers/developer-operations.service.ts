@@ -8,7 +8,8 @@ import { DataSource, type EntityManager } from 'typeorm';
 import { createHash, randomBytes } from 'node:crypto';
 import type { AuthenticatedRequest } from '../auth/auth.types.js';
 import { assertWorkspaceBenefit } from '../commerce/entitlements.js';
-import { isPdf } from '../documents/document-format.js';
+import { checkedPdf } from '../documents/quarantine.js';
+import { localScanner } from '../documents/clamd.js';
 import {
   assertCapabilityAccess,
   capabilityMode,
@@ -391,8 +392,11 @@ export class DeveloperOperationsService extends WorkProjects {
     name: string,
     content: Buffer,
   ) {
-    if (!isPdf(content))
-      throw new BadRequestException('Select a PDF document.');
+    const inspected = await checkedPdf(
+      localScanner,
+      { name, mime: 'application/pdf', data: content },
+      5 * 1024 * 1024,
+    );
     return this.data.transaction(async (manager) => {
       await this.project(manager, scope, id, true);
       const [document] = await manager.query<{ id: string }[]>(
@@ -403,7 +407,7 @@ export class DeveloperOperationsService extends WorkProjects {
           scope.organization,
           id,
           name.slice(0, 160).trim() || 'document.pdf',
-          content,
+          inspected,
         ],
       );
       if (!document)

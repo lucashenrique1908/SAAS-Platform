@@ -3,6 +3,64 @@ import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { serverCommerceRequest } from "@/lib/server-commerce";
 import { BillingForm } from "./billing-form";
+import {
+  Assistant,
+  SupportForm,
+  StudyGuide,
+  type Sources,
+} from "./support-form";
+async function Guidance() {
+  const response = await serverCommerceRequest("/commerce/support/contexts");
+  if (!response?.ok) return <p>Orientação temporariamente indisponível.</p>;
+  return <StudyGuide data={(await response.json()) as Sources} />;
+}
+
+async function SupportUsage() {
+  const response = await serverCommerceRequest("/commerce/support/usage");
+  if (!response?.ok) return <p>Consumo de IA indisponível.</p>;
+  const usage = (await response.json()) as {
+    requests: string;
+    input_tokens: string | null;
+    output_tokens: string | null;
+  };
+  return (
+    <p>
+      IA nas últimas 24 horas · Pedidos {usage.requests} · Tokens de entrada{" "}
+      {usage.input_tokens ?? "indisponíveis"} · Tokens de saída{" "}
+      {usage.output_tokens ?? "indisponíveis"}
+    </p>
+  );
+}
+async function Requests() {
+  const response = await serverCommerceRequest("/commerce/support");
+  if (!response?.ok)
+    return <p role="alert">Histórico de pedidos indisponível.</p>;
+  const tickets = (await response.json()) as {
+    id: string;
+    subject: string;
+    status: "open" | "pending" | "resolved";
+    replies: { date: string; message: string }[] | null;
+  }[];
+  return (
+    <ul className="space-y-3">
+      {tickets.map((ticket) => (
+        <li className="break-words rounded border p-3" key={ticket.id}>
+          <strong>{ticket.subject}</strong> ·{" "}
+          {
+            { open: "Aberto", pending: "Pendente", resolved: "Resolvido" }[
+              ticket.status
+            ]
+          }
+          {ticket.replies?.map((reply) => (
+            <p className="whitespace-pre-wrap" key={reply.date}>
+              {reply.date.slice(0, 10)} · {reply.message}
+            </p>
+          ))}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 const benefitLabels = {
   reporting: "Relatórios",
@@ -169,6 +227,17 @@ async function Subscription() {
       )}
       <Suspense fallback={<p role="status">A consultar histórico…</p>}>
         <AccountBillingHistory />
+      </Suspense>
+      <Assistant />
+      <Suspense fallback={null}>
+        <Guidance />
+      </Suspense>
+      <Suspense fallback={null}>
+        <SupportUsage />
+      </Suspense>
+      <SupportForm />
+      <Suspense fallback={<p role="status">A consultar pedidos…</p>}>
+        <Requests />
       </Suspense>
     </main>
   );

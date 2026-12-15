@@ -11,13 +11,14 @@ async function Factor() {
     return <p role="alert">Falha ao consultar o segundo fator.</p>;
   const status = (await response.json()) as {
     configured: boolean;
+    administrator: boolean;
     enabled: boolean;
     verified: boolean;
     needsBootstrap: boolean;
   };
   return (
     <main className="mx-auto max-w-2xl space-y-4 p-6">
-      <h1 className="text-3xl font-semibold">Segundo fator administrativo</h1>
+      <h1 className="text-3xl font-semibold">Segundo fator da conta</h1>
       {status.configured ? (
         <FactorForm {...status} />
       ) : (

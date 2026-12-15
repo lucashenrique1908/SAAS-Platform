@@ -385,7 +385,8 @@ export class DeveloperOperationsController {
     @Param('id', ParseUUIDPipe) id: string,
     @UploadedFile() file: BufferedDeveloperUpload,
   ) {
-    if (!file?.buffer) throw new BadRequestException('Select a PDF document.');
+    if (!file?.buffer || file.mimetype !== 'application/pdf')
+      throw new BadRequestException('Select a PDF document.');
     return this.operations.uploadPortalDocument(
       developerWorkScope(req),
       id,

@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useWorkspace } from "@/components/workspace/workspace-shell";
 import { organizationRequest } from "@/lib/auth-api";
+import { ClientCsv } from "./client-csv";
 
 type Contact = {
   module: string;
@@ -109,6 +110,12 @@ function Contacts({
   return (
     <section className="space-y-5 p-4 sm:p-6">
       <h1 className="text-2xl font-semibold">Contactos</h1>
+      {canLink && (
+        <ClientCsv
+          endpoint={endpoint + "/barber"}
+          refresh={() => setRevision((value) => value + 1)}
+        />
+      )}
       <form className="flex flex-wrap items-end gap-3" onSubmit={search}>
         <label className="grid gap-1 text-sm">
           Nome

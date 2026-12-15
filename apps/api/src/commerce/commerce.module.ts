@@ -4,9 +4,19 @@ import { Public } from '../auth/decorators/public.decorator.js';
 import type { AuthenticatedRequest } from '../auth/auth.types.js';
 import { accountPlan } from './entitlements.js';
 import { StripeBillingController } from './stripe-billing.js';
+import { ReceiptController } from '../notifications/receipts.js';
+import { AccountMailWorker } from '../notifications/account-mail.js';
+import { MonitoringController } from './monitoring.js';
+import { SupportController } from './support.js';
+import { PrivacyController } from './privacy.js';
+import { SupportAiController } from './support-ai.js';
 import { PlatformAdminController } from './platform-admin.js';
 import { LocalPlatformAdminGuard } from './platform-access.js';
-import { PlatformMfaController, PlatformMfaGuard } from './platform-mfa.js';
+import {
+  PlatformMfaController,
+  PlatformMfaGuard,
+  EnrollmentGuard,
+} from './platform-mfa.js';
 
 @Controller('commerce')
 class CommerceController {
@@ -56,10 +66,20 @@ class CommerceController {
 @Module({
   controllers: [
     CommerceController,
+    MonitoringController,
+    ReceiptController,
+    SupportController,
+    PrivacyController,
+    SupportAiController,
     PlatformAdminController,
     PlatformMfaController,
     StripeBillingController,
   ],
-  providers: [LocalPlatformAdminGuard, PlatformMfaGuard],
+  providers: [
+    LocalPlatformAdminGuard,
+    PlatformMfaGuard,
+    AccountMailWorker,
+    EnrollmentGuard,
+  ],
 })
 export class CommerceModule {}

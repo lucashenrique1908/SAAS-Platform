@@ -4,11 +4,13 @@ import { useActionState } from "react";
 import { administerMfa } from "./actions";
 
 export function FactorForm({
+  administrator,
   enabled,
   verified,
   needsBootstrap,
 }: {
   enabled: boolean;
+  administrator: boolean;
   verified: boolean;
   needsBootstrap: boolean;
 }) {
@@ -25,8 +27,11 @@ export function FactorForm({
   return (
     <div className="space-y-4">
       {(verified || result.verified || result.recoveryCodes) && (
-        <Link href="/super-admin" className="underline">
-          Abrir Super Admin
+        <Link
+          href={administrator ? "/super-admin" : "/profile"}
+          className="underline"
+        >
+          {administrator ? "Abrir Super Admin" : "Voltar ao perfil"}
         </Link>
       )}
       {result.recoveryCodes && (

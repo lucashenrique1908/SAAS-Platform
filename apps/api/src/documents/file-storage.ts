@@ -1,6 +1,10 @@
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { BadRequestException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { shouldLoadLocalEnvFile } from '../config/env.validation.js';
 
 export const FILE_STORAGE = Symbol('FILE_STORAGE');
 
@@ -18,6 +22,10 @@ export class LocalFileStorage implements FileStorage {
   }
 
   async put(storageKey: string, content: Buffer): Promise<void> {
+    if (!shouldLoadLocalEnvFile(process.env.NODE_ENV))
+      throw new ServiceUnavailableException(
+        'Private object storage unavailable.',
+      );
     const path = this.safePath(storageKey);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, content, {

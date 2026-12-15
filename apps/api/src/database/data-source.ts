@@ -5,6 +5,7 @@
  *
  * Arquitetura: reutiliza as regras de ambiente da API e mantém o esquema controlado por migrations explícitas.
  */
+import { connectionOptions } from './connection.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config as loadEnv } from 'dotenv';
@@ -23,6 +24,7 @@ const databaseConfig = validatePostgresEnvironment(process.env);
 
 const dataSource = new DataSource({
   type: 'postgres',
+  ...connectionOptions(process.env.NODE_ENV),
   host: databaseConfig.POSTGRES_HOST,
   port: databaseConfig.POSTGRES_PORT,
   username: databaseConfig.POSTGRES_USER,
@@ -36,7 +38,14 @@ const dataSource = new DataSource({
         : 'dist/**/*.entity.js',
     ),
   ],
-  migrations: [resolve(process.cwd(), 'src/database/migrations/*.ts')],
+  migrations: [
+    resolve(
+      process.cwd(),
+      shouldLoadLocalEnvFile(process.env.NODE_ENV)
+        ? 'src/database/migrations/*.ts'
+        : 'dist/database/migrations/*.js',
+    ),
+  ],
   synchronize: false,
 });
 
